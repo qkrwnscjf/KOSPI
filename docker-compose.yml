@@ -119,6 +119,9 @@ services:
       - DB_USER=postgres
       - DB_PASSWORD=password
       - DB_NAME=kospi
+      # DB 역할 (plan.md 6.6, T-252, B-116): REST 연결은 읽기 전용 역할로 동작한다(마이그레이션은 관리 계정 그대로).
+      # 되돌리기: 이 줄과 db-sink의 DB_ROLE 줄을 지우고 `up -d`(재빌드 없음)
+      - DB_ROLE=kospi_reader
       # REST 조회 시간 제한 (plan.md QA-03 / P1-1, T-209): DB가 문장을 15초에 취소하고, 응답이 아예 없으면 20초에 포기한다.
       # 마이그레이션은 시간 제한 없는 전용 연결이라 영향 없음. db-sink는 과거 채우기가 길어 켜지 않는다
       - DB_STATEMENT_TIMEOUT_MS=15000
@@ -187,6 +190,8 @@ services:
       - DB_USER=postgres
       - DB_PASSWORD=password
       - DB_NAME=kospi
+      # DB 역할 (T-252, B-116): 적재 연결은 쓰기 역할(지우기는 종목 순위만, TRUNCATE·DDL 없음). 집계 재계산·청크 삭제·작업 상태·품질 검사는 관리 연결
+      - DB_ROLE=kospi_writer
       - KAFKA_BROKERS=kafka:29092
     # 실제 상태 점검 (T-152): Kafka 컨슈머 활동, DLQ·일봉 전송 결과, DB 응답. 내부 전용 포트(9464)
     healthcheck:

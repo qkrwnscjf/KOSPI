@@ -1,6 +1,6 @@
 import YahooFinance from 'yahoo-finance2';
 import type { Producer } from 'kafkajs';
-import { dbPool } from '../db.js';
+import { dbMaintenancePool, dbPool } from '../db.js';
 import { TOPICS } from '../kafka.js';
 import { Counter, Gauge, Latency } from '../metrics.js';
 import { TimeoutError, withAbortTimeout } from '../abort-timeout.js';
@@ -107,7 +107,7 @@ async function insertRows(rows: BackfillRow[]) {
       values.push(row.time, row.symbol, YAHOO_CATEGORY[row.symbol], row.price, row.changeRate, row.changePrice);
       return `($${base + 1}, $${base + 2}, $${base + 3}, $${base + 4}, $${base + 5}, $${base + 6})`;
     });
-    const result = await dbPool.query(
+    const result = await dbMaintenancePool.query(
       `INSERT INTO market_ticks (time, symbol, category, price, change_rate, change_price)
        VALUES ${placeholders.join(', ')}
        ON CONFLICT (symbol, time) DO NOTHING`,
@@ -118,7 +118,9 @@ async function insertRows(rows: BackfillRow[]) {
   return inserted;
 }
 
+// 집계 전체 재계산·청크 삭제·보관 작업 멈춤은 소유자 권한이라 이 함수 전체가 관리 연결을 쓴다 (T-252). 완료 기록이 있으면 조회 2번으로 끝난다
 export async function runBackfillOnce() {
+  const dbPool = dbMaintenancePool;
   await dbPool.query(`
     CREATE TABLE IF NOT EXISTS backfill_runs (
       version INTEGER PRIMARY KEY,

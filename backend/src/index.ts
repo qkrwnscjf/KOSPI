@@ -8,7 +8,7 @@ import { flowsController } from './domains/flows/flows.controller.js';
 import { disclosuresController, startDisclosureSelfCheck } from './domains/disclosures/disclosures.controller.js';
 import { pipelineController, startPipelineSelfCheck } from './domains/system/pipeline.controller.js';
 import { startRestSelfCheck } from './domains/system/rest-self-check.js';
-import { dbPool, initDB } from './infrastructure/db.js';
+import { dbErrorCode, dbPool, describeDbRole, initDB } from './infrastructure/db.js';
 import { redis } from './infrastructure/redis.js';
 import { metricsConfig, startMetricsLog, startMetricsServer } from './infrastructure/metrics.js';
 import { registerShutdown } from './infrastructure/shutdown.js';
@@ -69,6 +69,10 @@ const start = async () => {
   ]);
   try {
     await initDB();
+    // 역할 확인 (T-252): REST 연결의 역할·권한(true/false)만 남긴다. 실패해도 기동은 계속한다
+    await describeDbRole(dbPool)
+      .then(info => console.log(`[db-role] ${JSON.stringify({ pool: 'rest', ...info })}`))
+      .catch(error => console.warn(`[db-role] rest check failed (${dbErrorCode(error)})`));
     const port = process.env.PORT ? parseInt(process.env.PORT, 10) : 3001;
     await fastify.listen({ port, host: '0.0.0.0' });
     fastify.log.info(`Server is now listening on http://localhost:${port}`);

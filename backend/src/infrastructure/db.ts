@@ -22,6 +22,56 @@ const connectionConfig = (env: Record<string, string | undefined> = process.env)
   connectionTimeoutMillis: readNonNegativeInt(env.DB_CONNECT_TIMEOUT_MS, 10_000),
 });
 
+// DB 역할 (plan.md 6.6, docs/Task_ORDER_2026-12.md T-252, D-110, BENCHMARK B-116)
+// DB_ROLE을 주면 서비스 연결이 시작 옵션 `-c role=<역할>`로 그 역할의 권한만 갖고 동작한다(backend = reader, db-sink = writer).
+// 역할이 없거나 이름이 틀리면 연결 자체가 실패한다(권한이 넓은 채로 조용히 동작하지 않음). 비우면 예전처럼 접속 계정 권한.
+// 접속 계정은 그대로라 코드가 SET ROLE로 되돌아가는 것까지 막지는 못한다: 실수(지우기·DDL·넓은 재계산)를 DB가 막는 장치다
+export const DB_ROLES = ['kospi_reader', 'kospi_writer'] as const;
+export type DbRole = (typeof DB_ROLES)[number];
+
+export function sessionRole(env: Record<string, string | undefined> = process.env): DbRole | undefined {
+  const value = (env.DB_ROLE ?? '').trim();
+  if (value === '') return undefined;
+  if (!(DB_ROLES as readonly string[]).includes(value)) throw new Error(`DB_ROLE must be one of ${DB_ROLES.join(', ')}`);
+  return value as DbRole;
+}
+
+// 역할별 권한 표 (마이그레이션 19가 이 표로 GRANT 문장을 만든다. 시험이 범위를 확인한다)
+// - reader: 모든 표·뷰·집계 SELECT만
+// - writer: 모든 표 SELECT, 적재 표 INSERT, 같은 키를 덮어쓰는 표만 UPDATE, 날짜 단위로 통째 교체하는 종목 순위만 DELETE.
+//   TRUNCATE·DDL 없음. 집계 재계산·청크 삭제·작업 조정은 db-sink 관리 연결(dbMaintenancePool)이 한다
+export const ROLE_GRANTS = {
+  kospi_writer: {
+    insert: ['market_ticks', 'index_daily_krx', 'index_daily_yahoo', 'disclosures', 'market_breadth', 'stock_rankings',
+      'market_flows', 'market_bars_fill', 'market_bars_fill_runs', 'ingestion_runs'],
+    update: ['index_daily_krx', 'index_daily_yahoo', 'disclosures', 'market_breadth', 'market_flows', 'market_bars_fill_runs'],
+    delete: ['stock_rankings'],
+  },
+} as const;
+
+export function roleGrantStatements(): string[] {
+  const writer = ROLE_GRANTS.kospi_writer;
+  return [
+    // 역할은 DB 클러스터 전체에 하나다(통합 시험 DB와 같이 씀). 이미 있으면 그대로 둔다. 로그인이 없어 비밀번호도 없다
+    `DO $$
+    BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kospi_reader') THEN CREATE ROLE kospi_reader NOLOGIN; END IF;
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kospi_writer') THEN CREATE ROLE kospi_writer NOLOGIN; END IF;
+    EXCEPTION WHEN duplicate_object THEN NULL;
+    END
+    $$`,
+    // PostgreSQL 14는 모든 역할이 public에 표를 만들 수 있다(15부터 기본으로 막힘). 관리 계정(소유자)만 만들게 한다
+    `REVOKE CREATE ON SCHEMA public FROM PUBLIC`,
+    `GRANT USAGE ON SCHEMA public TO kospi_reader, kospi_writer`,
+    `GRANT SELECT ON ALL TABLES IN SCHEMA public TO kospi_reader, kospi_writer`,
+    `GRANT INSERT ON ${writer.insert.join(', ')} TO kospi_writer`,
+    `GRANT UPDATE ON ${writer.update.join(', ')} TO kospi_writer`,
+    `GRANT DELETE ON ${writer.delete.join(', ')} TO kospi_writer`,
+    // 앞으로 마이그레이션이 만드는 표는 두 역할이 바로 읽을 수 있게 한다(쓰기 권한은 표를 만들 때 이 표에 더함)
+    `ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT ON TABLES TO kospi_reader, kospi_writer`,
+  ];
+}
+
 // 풀 설정 (시험할 수 있도록 함수로 분리, T-209)
 // - 유휴 연결 유지 (docs/Task_ORDER.md T-32). pg의 기본값(10초)이면 60초 간격 조회마다 연결을 다시 맺는다.
 //   0이면 유휴 연결을 닫지 않는다. 최대 연결 수(기본 10)는 그대로라 연결이 무한히 늘지는 않는다.
@@ -30,15 +80,37 @@ const connectionConfig = (env: Record<string, string | undefined> = process.env)
 export function dbPoolConfig(env: Record<string, string | undefined> = process.env) {
   const statementTimeout = readNonNegativeInt(env.DB_STATEMENT_TIMEOUT_MS, 0);
   const queryTimeout = readNonNegativeInt(env.DB_QUERY_TIMEOUT_MS, 0);
+  const role = sessionRole(env);
   return {
     ...connectionConfig(env),
     idleTimeoutMillis: readNonNegativeInt(env.DB_POOL_IDLE_TIMEOUT_MS, 0),
     ...(statementTimeout > 0 ? { statement_timeout: statementTimeout } : {}),
     ...(queryTimeout > 0 ? { query_timeout: queryTimeout } : {}),
+    // 역할 이름은 허용 목록의 고정값만 들어간다(sessionRole)
+    ...(role ? { options: `-c role=${role}` } : {}),
   };
 }
 
 export const dbPool = new Pool(dbPoolConfig());
+
+// 관리 연결 (T-252): 집계 재계산·청크 삭제·작업 조정·작업 상태/오류 조회처럼 소유자 권한이 필요한 일만 쓴다(db-sink).
+// TimescaleDB는 재계산·청크 삭제를 소유자에게만 허용하고, 작업 오류도 소유자에게만 보여 준다.
+// 역할을 쓰지 않으면(DB_ROLE 없음) 기존 풀을 그대로 써서 예전과 똑같이 동작한다. 연결은 처음 쓸 때 생기고 최대 2개
+export const dbMaintenancePool = sessionRole() ? new Pool({ ...connectionConfig(), idleTimeoutMillis: 0, max: 2 }) : dbPool;
+
+// 연결의 현재 역할과 권한 (기동 확인 줄 [db-role]). 역할 이름과 true/false만 돌려준다
+export async function describeDbRole(pool: pg.Pool) {
+  const { rows } = await pool.query<{ role: string; insert_ticks: boolean; delete_ticks: boolean; truncate_ticks: boolean; create_tables: boolean; owner_rights: boolean }>(
+    `SELECT current_user::text AS role,
+            has_table_privilege('market_ticks', 'INSERT') AS insert_ticks,
+            has_table_privilege('market_ticks', 'DELETE') AS delete_ticks,
+            has_table_privilege('market_ticks', 'TRUNCATE') AS truncate_ticks,
+            has_schema_privilege('public', 'CREATE') AS create_tables,
+            pg_has_role((SELECT tableowner FROM pg_tables WHERE schemaname = 'public' AND tablename = 'market_ticks'), 'USAGE') AS owner_rights`
+  );
+  const row = rows[0];
+  return row ? { ...row, role: safeLogText(row.role, 40) } : null;
+}
 
 // DB 연결 오류 (plan.md QA-01 / P1-1, T-209, 결정 1 "프로세스 유지")
 // DB가 재시작되면 쉬고 있던 연결이 57P01로 끊기며 풀이 'error'를 낸다. 받는 곳이 없으면 Node가 프로세스를 끝냈다(B-75 ④).
@@ -65,6 +137,7 @@ export function logDbConnectionError(source: string, error: unknown, now = Date.
 }
 
 dbPool.on('error', error => { logDbConnectionError('idle client', error); });
+if (dbMaintenancePool !== dbPool) dbMaintenancePool.on('error', error => { logDbConnectionError('maintenance idle client', error); });
 
 // 연결을 빌려 여러 문장을 실행할 때(트랜잭션 등) 쓴다 (T-209).
 // 빌린 동안 연결이 끊기면 'error'를 받아 기록하고, 돌려줄 때 그 연결을 버린다(풀에 다시 넣지 않음)
@@ -597,6 +670,12 @@ const MIGRATIONS: Migration[] = [
          ON ca.materialization_hypertable_schema = j.hypertable_schema AND ca.materialization_hypertable_name = j.hypertable_name
        WHERE j.proc_name = 'policy_retention' AND ca.view_name IN ('market_5m', 'market_1h')`,
     ],
+  },
+  {
+    version: 19,
+    name: 'T-252 DB roles kospi_reader / kospi_writer (least privilege for REST and the DB sink)',
+    // 필수: 서비스가 DB_ROLE로 이 역할을 쓰면 역할이 있어야 연결된다. 데이터는 바꾸지 않고 역할·권한만 만든다(되돌리기: plan.md 6.6.6)
+    statements: roleGrantStatements(),
   },
 ];
 

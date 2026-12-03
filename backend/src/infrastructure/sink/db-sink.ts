@@ -1,6 +1,6 @@
 import { kafka, TOPICS, ensureTopics, sendToDlq, probeBroker } from '../kafka.js';
 import { registerHealthCheck, trackConsumer, trackProducer } from '../health.js';
-import { dbErrorCode, dbPool, waitForSchema, withDbClient } from '../db.js';
+import { dbErrorCode, dbMaintenancePool, dbPool, describeDbRole, waitForSchema, withDbClient } from '../db.js';
 import type { PoolClient } from 'pg';
 import { Counter, Gauge, Latency, metricsConfig, startMetricsLog, startMetricsServer } from '../metrics.js';
 import { parseTick } from '../../shared/tick-validation.js';
@@ -110,7 +110,8 @@ async function runLateRefresh(planned: RefreshWindow | null) {
   const startedAt = Date.now();
   try {
     // 집계 이름은 고정값, 시각은 코드가 만든 ISO 문자열이다(외부 입력 없음). 연속 집계 갱신은 트랜잭션 밖에서만 된다.
-    await dbPool.query(`CALL refresh_continuous_aggregate('market_5m', '${new Date(window.start).toISOString()}'::timestamptz, '${new Date(window.end).toISOString()}'::timestamptz)`);
+    // 집계 재계산은 소유자 권한이라 관리 연결로 한다(T-252). 범위는 위 clampWindow가 원본이 남은 구간으로 자른다
+    await dbMaintenancePool.query(`CALL refresh_continuous_aggregate('market_5m', '${new Date(window.start).toISOString()}'::timestamptz, '${new Date(window.end).toISOString()}'::timestamptz)`);
     lateRefreshTotal.inc({ result: 'ok' });
     console.log(`DB sink re-aggregated market_5m for late ticks ${new Date(window.start).toISOString()} ~ ${new Date(window.end).toISOString()} in ${Date.now() - startedAt}ms`);
   } catch (error) {
@@ -587,11 +588,12 @@ const dqStatus = new Gauge('kospi_dq_status', 'Latest data quality check status 
 const DQ_INFO_CHECKS = new Set(['coverage_5m', 'stored_vs_sent']);
 const dqObserved = new Gauge('kospi_dq_observed', 'Latest data quality check observed value by dataset and check');
 
+// 품질 검사는 작업 상태(소유자에게만 보임)도 읽어 관리 연결로 한다(T-252). 문장은 읽기와 dq_results 기록뿐
 async function runDataQuality() {
   const startedAt = Date.now();
   try {
-    const results = await runChecks((sql, params) => dbPool.query(sql, params as unknown[]));
-    await storeResults((sql, params) => dbPool.query(sql, params as unknown[]), results);
+    const results = await runChecks((sql, params) => dbMaintenancePool.query(sql, params as unknown[]));
+    await storeResults((sql, params) => dbMaintenancePool.query(sql, params as unknown[]), results);
     for (const result of results) {
       const labels = { dataset: result.dataset, check: result.check };
       dqStatus.set(labels, DQ_STATUS_CODE[result.status]);
@@ -612,7 +614,7 @@ async function runDataQuality() {
 const dataLatestAge = new Gauge('kospi_db_latest_data_age_seconds', 'Seconds since the newest row of each dataset (market_ticks, index_daily, market_breadth, disclosures, stock_rankings, market_flows)');
 
 async function recordFreshness() {
-  const { rows } = await dbPool.query<{ dataset: string; age_s: number | null }>(`
+  const { rows } = await dbMaintenancePool.query<{ dataset: string; age_s: number | null }>(`
     SELECT 'market_ticks' AS dataset, extract(epoch FROM now() - max(time))::float8 AS age_s FROM market_ticks
     UNION ALL SELECT 'index_daily', extract(epoch FROM now() - max(time))::float8 FROM index_daily
     UNION ALL SELECT 'market_breadth', extract(epoch FROM now() - max(time))::float8 FROM market_breadth
@@ -625,9 +627,18 @@ async function recordFreshness() {
   }
 }
 
+// DB 클라이언트 연결 수 (T-252, B-116 리소스 비교): 이 DB에 붙은 앱 연결(백그라운드 작업 제외). 사용자·주소는 읽지 않는다
+const dbClientConnections = new Gauge('kospi_db_client_connections', 'Client backend connections to this database (all services, T-252)');
+
 // 원본과 집계의 용량, 청크 수, 보관·갱신 작업 상태를 기록한다 (B-07, T-31, T-48). 조회 실패는 수집에 영향을 주지 않도록 로그만 남긴다.
+// 작업 상태·크기는 소유자 권한이 필요한 정보라 관리 연결로 읽는다 (T-252)
 async function recordDbSize() {
+  const dbPool = dbMaintenancePool;
   try {
+    const connections = await dbPool.query<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND backend_type = 'client backend'`
+    );
+    dbClientConnections.set({}, connections.rows[0]?.n ?? 0);
     const { rows } = await dbPool.query<{ relation: string; bytes: string }>(`
       SELECT 'market_ticks' AS relation, hypertable_size('market_ticks')::text AS bytes
       UNION ALL
@@ -711,12 +722,12 @@ async function recordDbSize() {
 // TimescaleDB 사용 통계 전송 설정 확인 (SEC-017): 꺼져 있지 않으면 경고한다. 설정 이름과 값만 남긴다
 async function logTelemetryLevel() {
   try {
-    const { rows } = await dbPool.query<{ level: string }>(`SELECT current_setting('timescaledb.telemetry_level') AS level`);
+    const { rows } = await dbMaintenancePool.query<{ level: string }>(`SELECT current_setting('timescaledb.telemetry_level') AS level`);
     const level = safeLogText(rows[0]?.level ?? 'unknown', 20);
     if (level === 'off') console.log(`DB telemetry level: ${level}`);
     else console.warn(`DB telemetry level: ${level} (expected off, SEC-017)`);
     // DB 메모리 설정 (plan.md QA-36, T-220): compose 메모리 상한이 이 값보다 넉넉한지 보기 위함. 설정 이름과 값만
-    const memory = await dbPool.query<{ shared_buffers: string; work_mem: string; max_connections: string; maintenance_work_mem: string }>(
+    const memory = await dbMaintenancePool.query<{ shared_buffers: string; work_mem: string; max_connections: string; maintenance_work_mem: string }>(
       `SELECT current_setting('shared_buffers') AS shared_buffers, current_setting('work_mem') AS work_mem,
               current_setting('maintenance_work_mem') AS maintenance_work_mem, current_setting('max_connections') AS max_connections`
     );
@@ -735,7 +746,7 @@ async function logTelemetryLevel() {
 // 런처 1개 + 접속 가능한 DB마다 스케줄러가 슬롯을 쓰므로 DB 수도 함께 남긴다. 설정 이름과 숫자만
 async function logWorkerSettings() {
   try {
-    const { rows } = await dbPool.query<{ max_worker_processes: string; max_background_workers: string; max_parallel_workers: string; scheduled_jobs: string; databases: string }>(
+    const { rows } = await dbMaintenancePool.query<{ max_worker_processes: string; max_background_workers: string; max_parallel_workers: string; scheduled_jobs: string; databases: string }>(
       `SELECT current_setting('max_worker_processes') AS max_worker_processes,
               current_setting('timescaledb.max_background_workers') AS max_background_workers,
               current_setting('max_parallel_workers') AS max_parallel_workers,
@@ -759,7 +770,7 @@ let lastJobErrorAt: string | null = null;
 
 async function logJobErrors() {
   try {
-    const { rows } = await dbPool.query<{ job_id: number; proc_name: string; hypertable_name: string | null; finish_time: Date; finish_key: string; sqlerrcode: string | null; err_message: string | null }>(
+    const { rows } = await dbMaintenancePool.query<{ job_id: number; proc_name: string; hypertable_name: string | null; finish_time: Date; finish_key: string; sqlerrcode: string | null; err_message: string | null }>(
       `SELECT e.job_id, e.proc_name, j.hypertable_name, e.finish_time, e.finish_time::text AS finish_key, e.sqlerrcode, e.err_message
        FROM timescaledb_information.job_errors e
        LEFT JOIN timescaledb_information.jobs j ON j.job_id = e.job_id
@@ -789,10 +800,18 @@ async function run() {
     { name: 'kafka consumer', run: () => consumer.disconnect() },
     { name: 'dlq producer', run: () => dlqProducer.disconnect() },
     { name: 'db pool', run: () => dbPool.end() },
+    { name: 'db maintenance pool', run: () => (dbMaintenancePool === dbPool ? Promise.resolve() : dbMaintenancePool.end()) },
   ]);
   // backend가 만든 스키마가 준비될 때까지만 기다린다(backend healthy·Gateway 그룹 참여는 기다리지 않음, QA-35 / P1-5, T-191)
+  // DB_ROLE을 쓰면 역할을 만드는 마이그레이션 19 전에는 연결이 실패하고, 이 대기가 2초마다 다시 시도한다
   const schemaVersion = await waitForSchema();
   console.log(`DB schema ready (migration ${schemaVersion}).`);
+  // 역할 확인 (T-252): 적재 연결과 관리 연결의 역할·권한(true/false)만 남긴다
+  for (const [pool, name] of [[dbPool, 'data'], [dbMaintenancePool, 'maintenance']] as const) {
+    await describeDbRole(pool)
+      .then(info => console.log(`[db-role] ${JSON.stringify({ pool: name, ...info })}`))
+      .catch(error => console.warn(`[db-role] ${name} check failed (${dbErrorCode(error)})`));
+  }
   // 상태 점검 (T-152): Kafka 컨슈머 활동, DLQ·일봉 전송, DB 응답
   trackConsumer('kafka_consumer', consumer);
   trackProducer('kafka_producer', dlqProducer, probeBroker);
@@ -848,7 +867,7 @@ async function run() {
   if (process.env.DQ_TEST_INJECT === 'true') {
     console.warn('DQ_TEST_INJECT=true: running quality checks against rolled-back test data (verification only).');
     setWallClockTimeout(() => {
-      runDqInjection(dbPool).catch(error => console.error(`[dq-inject] failed: ${error instanceof Error ? error.message : 'unexpected_error'}`));
+      runDqInjection(dbMaintenancePool).catch(error => console.error(`[dq-inject] failed: ${error instanceof Error ? error.message : 'unexpected_error'}`));
     }, DQ_FIRST_DELAY_MS + 30_000);
   }
 
