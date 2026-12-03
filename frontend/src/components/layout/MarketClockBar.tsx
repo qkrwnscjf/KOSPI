@@ -1,4 +1,4 @@
-import { useMemo, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { cn } from '@/lib/utils'
 import { appSecondClock, createClock } from '@/lib/sharedSource'
 import { isKrxExtendedHour, isMarketOpen, marketBadge, nextSessionChange } from '@/lib/marketHours'
@@ -53,13 +53,48 @@ function MarketClockCell({ item, now }: { item: ClockMarket; now: number }) {
   )
 }
 
+// 가로로 넘친 쪽(왼쪽·오른쪽)이 있는지. 스크롤·크기 변화 때 다시 잰다 (T-251, B-115 ④)
+function useScrollEdges() {
+  const ref = useRef<HTMLUListElement>(null)
+  const [edges, setEdges] = useState({ left: false, right: false })
+  useEffect(() => {
+    const element = ref.current
+    if (!element) return
+    const update = () => {
+      const left = element.scrollLeft > 1
+      const right = element.scrollLeft + element.clientWidth < element.scrollWidth - 1
+      setEdges(previous => (previous.left === left && previous.right === right ? previous : { left, right }))
+    }
+    update()
+    element.addEventListener('scroll', update, { passive: true })
+    const observer = new ResizeObserver(update)
+    observer.observe(element)
+    return () => {
+      element.removeEventListener('scroll', update)
+      observer.disconnect()
+    }
+  }, [])
+  return { ref, edges }
+}
+
+// md 이상: 칸이 넘치면 다음 줄로(가려지는 칸 없음). md 미만: 가로 스크롤 + 넘친 쪽 흐림 + 키보드 초점(화살표로 스크롤) (T-251)
 export function MarketClockBar() {
   const now = useHalfMinute()
+  const { ref, edges } = useScrollEdges()
   return (
     <section aria-label="시장 시계" className="mt-4 flex w-full gap-2 lg:mt-6">
-      <ul className="no-scrollbar flex min-w-0 flex-1 gap-2 overflow-x-auto">
-        {CLOCK_MARKETS.map(item => <MarketClockCell key={item.market} item={item} now={now} />)}
-      </ul>
+      <div className="relative min-w-0 flex-1">
+        <ul
+          ref={ref}
+          tabIndex={edges.left || edges.right ? 0 : -1}
+          aria-label="시장 시계 목록(옆으로 넘겨 더 보기)"
+          className="no-scrollbar flex gap-2 overflow-x-auto rounded-lg md:flex-wrap md:overflow-visible"
+        >
+          {CLOCK_MARKETS.map(item => <MarketClockCell key={item.market} item={item} now={now} />)}
+        </ul>
+        {edges.left && <span className="pointer-events-none absolute inset-y-0 left-0 w-8 bg-gradient-to-r from-page to-transparent md:hidden" aria-hidden />}
+        {edges.right && <span className="pointer-events-none absolute inset-y-0 right-0 w-8 bg-gradient-to-l from-page to-transparent md:hidden" aria-hidden />}
+      </div>
       {/* 오른쪽 끝(화면 오른쪽 위): 현재 시각 초 단위 (T-243). 좁은 화면에서는 띠 스크롤과 겹치지 않게 md 이상만 */}
       <div className="hidden md:flex">
         <CurrentClock />

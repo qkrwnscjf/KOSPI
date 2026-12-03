@@ -13,6 +13,7 @@ export function FreshnessMark({ kind }: { kind: FreshnessKind }) {
         kind === 'live' && 'h-1.5 w-1.5 rounded-full bg-fg',
         kind === 'delayed' && 'h-2 w-2 rounded-full border-[1.5px] border-fg-muted',
         kind === 'daily' && 'h-1.5 w-1.5 rounded-[1px] bg-fg-muted',
+        kind === 'unknown' && 'h-2 w-2 rounded-full border border-dashed border-fg-muted',
       )}
     />
   )

@@ -72,7 +72,7 @@ function CorrelationCell({ value }: { value: number | null }) {
     <span className="relative flex h-8 items-center justify-center overflow-hidden rounded-md border border-line text-[11px] font-semibold tabular-nums"
       title={value === null ? '표본 부족' : `상관계수 ${formatSigned(value, 2)} (${correlationStrength(value)})`}>
       <span className="absolute inset-0 bg-fg" style={{ opacity: shade.opacity }} aria-hidden />
-      <span className={cn('relative', shade.dark ? 'text-page' : 'text-fg')}>{value === null ? '—' : formatSigned(value, 2)}</span>
+      <span className="relative text-fg">{value === null ? '—' : formatSigned(value, 2)}</span>
     </span>
   )
 }
@@ -83,7 +83,7 @@ function CorrelationGrid({ targets }: { targets: TargetRisk[] }) {
       <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-[13px] font-medium text-fg-muted">상관계수 한눈에 보기 <span className="text-[11px]">(코스피 기준, 진할수록 강한 관계)</span></h3>
         <span className="flex items-center gap-1.5 text-[10px] text-fg-muted" aria-hidden>
-          0<span className="h-2 w-16 rounded-sm bg-gradient-to-r from-fg/5 to-fg/80" />±1
+          0<span className="h-2 w-16 rounded-sm bg-gradient-to-r from-fg/[0.04] to-fg/[0.36]" />±1
         </span>
       </div>
       <div className="grid grid-cols-[minmax(0,1fr)_72px_72px] items-center gap-x-2 gap-y-1">

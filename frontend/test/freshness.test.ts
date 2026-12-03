@@ -18,6 +18,14 @@ test('측정 지연이 1분 이상이면 지연 N분, 없거나 1분 미만이�
   assert.equal(freshnessOf(false, delayBadgeMinutes({ lagSeconds: 1200, samples: 30, measuredAt: 0 })).label, '지연 20분')
 })
 
+test('지연 측정값을 받기 전·실패 때는 실시간으로 보이지 않음, 일별은 그대로 (T-249, B-115 ②)', () => {
+  assert.deepEqual([freshnessOf(false, null, 'loading').kind, freshnessOf(false, null, 'loading').label], ['unknown', '지연 확인 중'])
+  assert.equal(freshnessOf(false, null, 'error').label, '지연 정보 없음')
+  assert.equal(freshnessOf(true, null, 'loading').kind, 'daily')
+  assert.equal(freshnessOf(false, null, 'loaded').kind, 'live')
+  assert.equal(freshnessOf(false, 20, 'loaded').label, '지연 20분')
+})
+
 test('범례는 세 가지 종류를 한 번씩', () => {
   assert.deepEqual(FRESHNESS_LEGEND.map(item => item.kind), ['live', 'delayed', 'daily'])
 })

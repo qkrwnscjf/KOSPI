@@ -1,4 +1,4 @@
-import { useEffect, useRef, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { ExternalLink, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatClock } from '@/lib/format'
@@ -42,30 +42,42 @@ function Row({ label, value, state = 'neutral' }: { label: string; value: string
 const FLOW_DOT: Record<FlowState, string> = { ok: 'bg-up', bad: 'bg-down', warn: 'bg-fg-muted', unknown: 'bg-fg/20' }
 const FLOW_STATE_TEXT: Record<FlowState, string> = { ok: '정상', bad: '문제', warn: '주의', unknown: '값 없음' }
 
-function FlowCell({ stage, step }: { stage: FlowStage; step: string }) {
+// 칸은 버튼이다: 마우스를 올리면 title로, 누르면(터치 화면 포함) 흐름도 아래에 자세한 값이 보인다 (T-250, B-115 ③)
+// full: "API 이름 단계 상태: 자세한 값" (화면 읽기 글과 눌렀을 때 보이는 글)
+function FlowCell({ stage, full, selected, onSelect }: { stage: FlowStage; full: string; selected: boolean; onSelect: (text: string | null) => void }) {
   return (
-    <div
+    <button
+      type="button"
       title={stage.detail}
-      className={cn('flex min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-1 text-[10.5px] tabular-nums',
-        stage.state === 'bad' ? 'border-down/50 text-fg' : stage.state === 'warn' ? 'border-fg/40 text-fg' : 'border-line text-fg-muted')}
+      aria-pressed={selected}
+      onClick={() => onSelect(selected ? null : full)}
+      className={cn('flex min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-1 text-left text-[10.5px] tabular-nums',
+        stage.state === 'bad' ? 'border-down/50 text-fg' : stage.state === 'warn' ? 'border-fg/40 text-fg' : 'border-line text-fg-muted',
+        selected && 'ring-1 ring-fg/40')}
     >
       <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', FLOW_DOT[stage.state])} aria-hidden />
       {/* 화면 읽기 프로그램은 단계·상태·자세한 값을 읽는다 */}
-      <span className="sr-only">{step} {FLOW_STATE_TEXT[stage.state]}: {stage.detail}</span>
+      <span className="sr-only">{full}</span>
       <span className="truncate" aria-hidden>{stage.text}</span>
-    </div>
+    </button>
   )
 }
 
 const FlowArrow = () => <span className="text-center text-[10px] text-fg-muted" aria-hidden>›</span>
 
 // 흐름도 (docs/Task_ORDER_2026-12.md T-242, D-105): API 5개 × 수집 → Kafka → 저장. 칸에 마우스를 올리면 자세한 값
+// 좁은 화면(sm 미만, 패널 내용 폭 약 272px)에서는 API 이름을 윗줄로 올려 칸 3개가 폭을 모두 쓴다 (T-250: 예전 칸 약 53px → 약 80px)
 function PipelineFlow({ data }: { data: PipelineStatus }) {
   const rows = pipelineFlow(data)
+  const [selected, setSelected] = useState<string | null>(null)
+  const cell = (row: (typeof rows)[number], step: string, stage: FlowStage) => {
+    const full = `${row.name} ${step} ${FLOW_STATE_TEXT[stage.state]}: ${stage.detail}`
+    return <FlowCell stage={stage} full={full} selected={selected === full} onSelect={setSelected} />
+  }
   return (
-    <Section title="흐름 한눈에 보기" note="저장 칸은 마지막 값 이후 시간입니다(일별 데이터는 주말·휴일에 수십 시간이 정상). 칸에 마우스를 올리면 자세한 값이 보입니다.">
-      <div className="grid grid-cols-[76px_minmax(0,1fr)_8px_minmax(0,1fr)_8px_minmax(0,1fr)] items-center gap-x-1 gap-y-1.5">
-        <span aria-hidden />
+    <Section title="흐름 한눈에 보기" note="저장 칸은 마지막 값 이후 시간입니다(일별 데이터는 주말·휴일에 수십 시간이 정상). 칸을 누르거나 마우스를 올리면 자세한 값이 보입니다.">
+      <div className="grid grid-cols-[minmax(0,1fr)_8px_minmax(0,1fr)_8px_minmax(0,1fr)] items-center gap-x-1 gap-y-1.5 sm:grid-cols-[76px_minmax(0,1fr)_8px_minmax(0,1fr)_8px_minmax(0,1fr)]">
+        <span className="hidden sm:block" aria-hidden />
         <span className="text-[10px] font-semibold text-fg-muted" aria-hidden>수집</span>
         <span aria-hidden />
         <span className="text-[10px] font-semibold text-fg-muted" aria-hidden>Kafka</span>
@@ -73,15 +85,16 @@ function PipelineFlow({ data }: { data: PipelineStatus }) {
         <span className="text-[10px] font-semibold text-fg-muted" aria-hidden>저장(DB)</span>
         {rows.map(row => (
           <div key={row.id} className="contents">
-            <span className="truncate text-[11px] font-medium text-fg">{row.name}</span>
-            <FlowCell step="수집" stage={row.collect} />
+            <span className="col-span-5 mt-1 truncate text-[11px] font-medium text-fg sm:col-span-1 sm:mt-0">{row.name}</span>
+            {cell(row, '수집', row.collect)}
             <FlowArrow />
-            <FlowCell step="Kafka" stage={row.kafka} />
+            {cell(row, 'Kafka', row.kafka)}
             <FlowArrow />
-            <FlowCell step="저장" stage={row.store} />
+            {cell(row, '저장', row.store)}
           </div>
         ))}
       </div>
+      {selected && <p className="rounded-md border border-line px-2 py-1 text-[11px] leading-relaxed text-fg" aria-live="polite">{selected}</p>}
       <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-fg-muted">
         {(['ok', 'warn', 'bad', 'unknown'] as const).map(state => (
           <span key={state} className="inline-flex items-center gap-1">

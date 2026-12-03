@@ -20,10 +20,12 @@ export function divergingBar(value: number | null, maxAbs: number): { left: numb
 }
 
 // 상관계수 격자 칸의 명암 (아이디어 7): |r|이 클수록 진하다. 색이 아니라 명암이라 D-54(색은 등락에만)를 지킨다.
-// dark: 칸이 진해서 글자를 배경색으로 바꿔야 하는지
-export function correlationShade(r: number | null): { opacity: number; dark: boolean } {
-  if (r === null || !Number.isFinite(r)) return { opacity: 0, dark: false }
+// 명암 상한을 0.36으로 둬서 라이트·다크 모두 본문 글자색 그대로 대비 4.5:1 이상이 되게 한다 (T-248, B-115).
+// 예전(0.06 ~ 0.80, 0.5에서 글자색 반전)은 반전 경계 근처 칸이 두 모드 모두 4.5:1에 못 미쳤다(두 글자색이 같은 대비가 되는 지점이 약 4.45:1)
+export const CORRELATION_OPACITY = { min: 0.04, max: 0.36 } as const
+
+export function correlationShade(r: number | null): { opacity: number } {
+  if (r === null || !Number.isFinite(r)) return { opacity: 0 }
   const strength = Math.min(1, Math.abs(r))
-  const opacity = 0.06 + 0.74 * strength
-  return { opacity, dark: opacity >= 0.5 }
+  return { opacity: CORRELATION_OPACITY.min + (CORRELATION_OPACITY.max - CORRELATION_OPACITY.min) * strength }
 }

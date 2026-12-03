@@ -8,7 +8,7 @@ import { useMarketData, useSpreadTick, type ChartStatus } from '@/hooks/useMarke
 import { periodDirection, type Direction } from '@/lib/chartPoints'
 import { combineLags, delayBadgeMinutes, type SourceLag } from '@/lib/sourceLag'
 import { dataStatus, STALE_AFTER_MS } from '@/lib/dataStatus'
-import { useSourceLags } from '@/hooks/useSourceLags'
+import { useSourceLagsState } from '@/hooks/useSourceLags'
 import type { TickData } from '@/lib/marketSocket'
 import type { ChartCardConfig } from '@/constants/data'
 import { appSecondClock } from '@/lib/sharedSource'
@@ -149,10 +149,10 @@ export function ChartCard({ title, symbol, ready, decimals, prefix, suffix, mark
   const chartDirection = activeRange === '실시간' ? direction : periodDirection(chartData)
   const chartColor = chartDirection ? CHART_COLOR[chartDirection] : 'text-fg'
   // 소스 지연 (T-162): 고정값 대신 backend가 장중에 측정한 값. 계산 카드는 두 지표 중 늦은 쪽, 일별 지표는 해당 없음
-  const sourceLags = useSourceLags()
+  const { lags: sourceLags, state: lagState } = useSourceLagsState()
   const lag = daily ? undefined : spread ? combineLags(sourceLags[spread.long], sourceLags[spread.short]) : sourceLags[symbol]
-  // 신선도 칩 (T-240, D-105): 실시간 · 지연 N분 · 일별 종가를 제목 옆 같은 자리에
-  const freshness = freshnessOf(daily ?? false, daily ? null : delayBadgeMinutes(lag))
+  // 신선도 칩 (T-240, D-105): 실시간 · 지연 N분 · 일별 종가를 제목 옆 같은 자리에. 측정값을 받기 전·실패 때는 확인 중 · 정보 없음 (T-249)
+  const freshness = freshnessOf(daily ?? false, daily ? null : delayBadgeMinutes(lag), lagState)
   // 기간 범위 막대 (T-245): 현재 값이 없으면(일별 카드 등) 그래프의 마지막 값
   const range = rangePosition(chartData.map(point => point.value), latest?.price ?? chartData[chartData.length - 1]?.value ?? null)
   const formatRangeValue = (value: number) => formatAxisNumber(value, decimals)

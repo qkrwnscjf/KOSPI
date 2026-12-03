@@ -35,10 +35,38 @@ test('6 공시: 접수일별 묶음(순서 유지), 위아래 막대 부호', ()
     { shareholderReturn: 120, dilution: -300, treasuryDisposal: -40 })
 })
 
-test('7 상관 격자 명암: |r|이 클수록 진하고, 진한 칸은 글자색을 바꿈. 부호는 명암에 영향 없음', () => {
+test('7 상관 격자 명암: |r|이 클수록 진하고, 부호는 명암에 영향 없음', () => {
   assert.equal(correlationShade(null).opacity, 0)
   assert.equal(correlationShade(0.9).opacity, correlationShade(-0.9).opacity)
   assert.ok(correlationShade(0.9).opacity > correlationShade(0.2).opacity)
-  assert.equal(correlationShade(0.9).dark, true)
-  assert.equal(correlationShade(0.1).dark, false)
+})
+
+// WCAG 상대 휘도·대비 (index.css 토큰 값). 칸 = 카드 면 위에 본문색(fg)을 opacity만큼 겹친 색, 글자 = 본문색
+const channel = (value: number) => {
+  const s = value / 255
+  return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+}
+const luminance = (rgb: readonly number[]) => 0.2126 * channel(rgb[0] ?? 0) + 0.7152 * channel(rgb[1] ?? 0) + 0.0722 * channel(rgb[2] ?? 0)
+const contrast = (a: readonly number[], b: readonly number[]) => {
+  const la = luminance(a)
+  const lb = luminance(b)
+  return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05)
+}
+const MODES = {
+  light: { surface: [250, 250, 250], fg: [10, 10, 10] },
+  dark: { surface: [10, 10, 10], fg: [237, 237, 237] },
+}
+
+test('7 상관 격자 글자 대비 (T-248, B-115 ①): |r| 0 ~ 1 전 구간, 라이트·다크 모두 4.5:1 이상, 명암은 단조 증가', () => {
+  let previous = -1
+  for (let i = 0; i <= 100; i++) {
+    const { opacity } = correlationShade(i / 100)
+    assert.ok(opacity >= previous)
+    previous = opacity
+    for (const [mode, { surface, fg }] of Object.entries(MODES)) {
+      const cell = surface.map((value, k) => value * (1 - opacity) + (fg[k] ?? 0) * opacity)
+      const ratio = contrast(cell, fg)
+      assert.ok(ratio >= 4.5, `${mode} |r|=${i / 100} 대비 ${ratio.toFixed(2)}`)
+    }
+  }
 })
