@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react'
 import { ExternalLink, X } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatClock } from '@/lib/format'
-import { DATASET_LABELS, formatAge, formatBytes, jobState, SERVICE_LABELS } from '@/lib/pipeline'
+import { DATASET_LABELS, formatAge, formatBytes, jobState, pipelineFlow, SERVICE_LABELS, type FlowStage, type FlowState, type PipelineStatus } from '@/lib/pipeline'
 import { usePipelineStatus } from '@/hooks/useAnalytics'
 import { FOCUSABLE_SELECTOR, nextFocusIndex } from '@/lib/focusTrap'
 import { STATUS_TEXT } from '@/lib/ui'
@@ -38,6 +38,62 @@ function Row({ label, value, state = 'neutral' }: { label: string; value: string
   )
 }
 
+// 상태 점 색은 아래 표(Row)와 같다: 정상 상승색, 문제 하락색, 주의 회색, 값 없음 옅은 회색
+const FLOW_DOT: Record<FlowState, string> = { ok: 'bg-up', bad: 'bg-down', warn: 'bg-fg-muted', unknown: 'bg-fg/20' }
+const FLOW_STATE_TEXT: Record<FlowState, string> = { ok: '정상', bad: '문제', warn: '주의', unknown: '값 없음' }
+
+function FlowCell({ stage, step }: { stage: FlowStage; step: string }) {
+  return (
+    <div
+      title={stage.detail}
+      className={cn('flex min-w-0 items-center gap-1.5 rounded-md border px-1.5 py-1 text-[10.5px] tabular-nums',
+        stage.state === 'bad' ? 'border-down/50 text-fg' : stage.state === 'warn' ? 'border-fg/40 text-fg' : 'border-line text-fg-muted')}
+    >
+      <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', FLOW_DOT[stage.state])} aria-hidden />
+      {/* 화면 읽기 프로그램은 단계·상태·자세한 값을 읽는다 */}
+      <span className="sr-only">{step} {FLOW_STATE_TEXT[stage.state]}: {stage.detail}</span>
+      <span className="truncate" aria-hidden>{stage.text}</span>
+    </div>
+  )
+}
+
+const FlowArrow = () => <span className="text-center text-[10px] text-fg-muted" aria-hidden>›</span>
+
+// 흐름도 (docs/Task_ORDER_2026-12.md T-242, D-105): API 5개 × 수집 → Kafka → 저장. 칸에 마우스를 올리면 자세한 값
+function PipelineFlow({ data }: { data: PipelineStatus }) {
+  const rows = pipelineFlow(data)
+  return (
+    <Section title="흐름 한눈에 보기" note="저장 칸은 마지막 값 이후 시간입니다(일별 데이터는 주말·휴일에 수십 시간이 정상). 칸에 마우스를 올리면 자세한 값이 보입니다.">
+      <div className="grid grid-cols-[76px_minmax(0,1fr)_8px_minmax(0,1fr)_8px_minmax(0,1fr)] items-center gap-x-1 gap-y-1.5">
+        <span aria-hidden />
+        <span className="text-[10px] font-semibold text-fg-muted" aria-hidden>수집</span>
+        <span aria-hidden />
+        <span className="text-[10px] font-semibold text-fg-muted" aria-hidden>Kafka</span>
+        <span aria-hidden />
+        <span className="text-[10px] font-semibold text-fg-muted" aria-hidden>저장(DB)</span>
+        {rows.map(row => (
+          <div key={row.id} className="contents">
+            <span className="truncate text-[11px] font-medium text-fg">{row.name}</span>
+            <FlowCell step="수집" stage={row.collect} />
+            <FlowArrow />
+            <FlowCell step="Kafka" stage={row.kafka} />
+            <FlowArrow />
+            <FlowCell step="저장" stage={row.store} />
+          </div>
+        ))}
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-fg-muted">
+        {(['ok', 'warn', 'bad', 'unknown'] as const).map(state => (
+          <span key={state} className="inline-flex items-center gap-1">
+            <span className={cn('h-1.5 w-1.5 rounded-full', FLOW_DOT[state])} aria-hidden />{FLOW_STATE_TEXT[state]}
+          </span>
+        ))}
+        <span>· 화면 전송(Gateway) {data.gatewayConnected ? '연결됨' : '끊김'} · 브라우저 {data.wsConnections ?? '—'}개</span>
+      </div>
+    </Section>
+  )
+}
+
 function PipelineStatusView() {
   const { data, status } = usePipelineStatus(true)
   // 상태 문구·골격은 공통 (plan.md FQA-08 · 16, T-221 · T-222)
@@ -49,6 +105,7 @@ function PipelineStatusView() {
   const yahooFail = Object.entries(data.yahoo15m).filter(([key]) => key !== 'success').reduce((sum, [, value]) => sum + value, 0)
   return (
     <div className="flex flex-col gap-5">
+      <PipelineFlow data={data} />
       <Section title="서비스">
         <div>{data.services.map(service => (
           <Row key={service.job} label={SERVICE_LABELS[service.job] ?? service.job} value={service.up ? '정상' : '응답 없음'} state={service.up ? 'ok' : 'bad'} />

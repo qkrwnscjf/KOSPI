@@ -26,6 +26,13 @@ export function formatTradingValue(won: number) {
 // 순상승 종목 수(상승 − 하락). 막대 그래프의 값
 export const netAdvancers = (point: BreadthPoint) => point.advancers - point.decliners
 
+// 기간 동안 상승 종목 비율(%) 추이와 평균 (docs/Task_ORDER_2026-12.md T-245, 화면 아이디어 3). 종목 수가 0인 날은 뺀다
+export function advancerShareSeries(points: readonly BreadthPoint[]) {
+  const series = points.filter(point => point.stocks > 0).map(point => ({ time: point.time, share: (point.advancers / point.stocks) * 100 }))
+  const average = series.length > 0 ? series.reduce((sum, point) => sum + point.share, 0) / series.length : null
+  return { series, average }
+}
+
 // 상승·보합·하락 비율(%). 합은 100
 export function breadthShares(point: BreadthPoint) {
   if (point.stocks <= 0) return { up: 0, flat: 0, down: 0 }

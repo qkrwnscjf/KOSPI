@@ -3,6 +3,7 @@ import { MotionConfig } from 'framer-motion'
 import { Sidebar } from '@/components/layout/Header'
 import { AmbientBackground } from '@/components/layout/AmbientBackground'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
+import { MarketClockBar } from '@/components/layout/MarketClockBar'
 import { DEFAULT_TAB_ID, TABS, tabById } from '@/constants/tabs'
 import { hashFor, tabFromHash } from '@/lib/tabRoute'
 
@@ -40,6 +41,8 @@ function App() {
           />
 
           <main className="mx-auto w-full min-w-0 max-w-[1400px] flex-1 px-4 pb-20 md:px-8">
+            {/* 시장 시계 띠 (T-241, D-105): 모든 탭 위에 5개 시장의 열림/닫힘과 남은 시간 */}
+            <MarketClockBar />
             <DashboardGrid categoryId={activeCategory} />
           </main>
         </div>

@@ -4,6 +4,7 @@ import { cn } from '@/lib/utils'
 import { formatDate } from '@/lib/format'
 import { correlationBar, correlationStrength, formatSigned, RISK_LABELS, RISK_RANGES, type PairStats, type SeriesStats, type TargetRisk } from '@/lib/risk'
 import { useMarketRisk } from '@/hooks/useMarketRisk'
+import { correlationShade } from '@/lib/rangeBar'
 import { CARD_FRAME, segmentsOf, STATUS_TEXT, statusText } from '@/lib/ui'
 import { SegmentedControl } from '@/components/common/SegmentedControl'
 import { StatusMessage } from '@/components/common/StatusMessage'
@@ -58,6 +59,44 @@ function CorrelationRow({ label, pair, unit }: { label: string; pair: PairStats;
         베타 {pair.beta === null ? '—' : pair.beta.toFixed(2)}
         <span className="ml-1">(상대가 1{unit} 움직일 때 코스피 {pair.beta === null ? '—' : formatSigned(pair.beta, 2, '%')})</span>
         <span className="ml-1.5">· 표본 {pair.pairs}일</span>
+      </div>
+    </div>
+  )
+}
+
+// 상관계수 한눈에 보기 (T-245, 화면 아이디어 7): 지표 × (동시 · 선행) 격자. 관계가 강할수록 칸이 진하다(흑백 명암, D-54).
+// 부호는 숫자로 함께 적어 명암만으로 구분하지 않는다
+function CorrelationCell({ value }: { value: number | null }) {
+  const shade = correlationShade(value)
+  return (
+    <span className="relative flex h-8 items-center justify-center overflow-hidden rounded-md border border-line text-[11px] font-semibold tabular-nums"
+      title={value === null ? '표본 부족' : `상관계수 ${formatSigned(value, 2)} (${correlationStrength(value)})`}>
+      <span className="absolute inset-0 bg-fg" style={{ opacity: shade.opacity }} aria-hidden />
+      <span className={cn('relative', shade.dark ? 'text-page' : 'text-fg')}>{value === null ? '—' : formatSigned(value, 2)}</span>
+    </span>
+  )
+}
+
+function CorrelationGrid({ targets }: { targets: TargetRisk[] }) {
+  return (
+    <div className={cardClass}>
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+        <h3 className="text-[13px] font-medium text-fg-muted">상관계수 한눈에 보기 <span className="text-[11px]">(코스피 기준, 진할수록 강한 관계)</span></h3>
+        <span className="flex items-center gap-1.5 text-[10px] text-fg-muted" aria-hidden>
+          0<span className="h-2 w-16 rounded-sm bg-gradient-to-r from-fg/5 to-fg/80" />±1
+        </span>
+      </div>
+      <div className="grid grid-cols-[minmax(0,1fr)_72px_72px] items-center gap-x-2 gap-y-1">
+        <span />
+        <span className="text-center text-[10px] font-semibold text-fg-muted">같은 날</span>
+        <span className="text-center text-[10px] font-semibold text-fg-muted">전날 → 코스피</span>
+        {targets.map(target => (
+          <div key={target.symbol} className="contents">
+            <span className="truncate text-[11px] text-fg">{RISK_LABELS[target.symbol] ?? target.symbol}</span>
+            <CorrelationCell value={target.sameDay.correlation} />
+            <CorrelationCell value={target.lagged.correlation} />
+          </div>
+        ))}
       </div>
     </div>
   )
@@ -121,6 +160,7 @@ export function RiskDashboard() {
             </div>
             <StatsRow stats={data.base.stats} mode="return" />
           </div>
+          {data.targets.length > 0 && <CorrelationGrid targets={data.targets} />}
           <div className="grid w-full grid-cols-1 gap-5 md:grid-cols-2 xl:grid-cols-3">
             {data.targets.map(target => <TargetCard key={target.symbol} target={target} />)}
           </div>

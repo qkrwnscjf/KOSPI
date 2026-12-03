@@ -11,11 +11,14 @@ import { dataStatus, STALE_AFTER_MS } from '@/lib/dataStatus'
 import { useSourceLags } from '@/hooks/useSourceLags'
 import type { TickData } from '@/lib/marketSocket'
 import type { ChartCardConfig } from '@/constants/data'
-import { createClock } from '@/lib/sharedSource'
+import { appSecondClock } from '@/lib/sharedSource'
 import { SegmentedControl } from '@/components/common/SegmentedControl'
 import { chartSummary } from '@/lib/chartSummary'
 import { CARD_FRAME, segmentsOf, STATUS_TEXT, statusText } from '@/lib/ui'
 import { StatusMessage } from '@/components/common/StatusMessage'
+import { FreshnessChip } from '@/components/common/FreshnessChip'
+import { freshnessOf } from '@/lib/freshness'
+import { rangePosition } from '@/lib/rangeBar'
 
 const TIME_RANGES = ['실시간', '1일', '1주', '1개월', '3개월', '1년']
 // 일별 시세 지표(T-67)는 하루 1개 값이라 실시간·1일 그래프가 없다
@@ -44,8 +47,8 @@ function formatTooltipTime(time: number, range: string) {
 }
 
 // 앱 전체가 함께 쓰는 1초 시계 (plan.md FQA-02, T-193). 예전에는 카드마다 타이머가 따로 돌았다(섹터 탭 17개)
-const secondClock = createClock(1000)
-const useNow = () => useSyncExternalStore(secondClock.subscribe, secondClock.getSnapshot)
+// 시장 시계 띠의 현지 시각도 같은 시계를 쓴다(lib/sharedSource.ts appSecondClock, T-243)
+const useNow = () => useSyncExternalStore(appSecondClock.subscribe, appSecondClock.getSnapshot)
 
 const dateTime = (ms: number) => new Date(ms).toLocaleString('ko-KR')
 
@@ -71,7 +74,8 @@ function PriceAndStatus({ ready, latest, decimals, prefix, suffix, market, daily
     ? marketBadge(isMarketOpen(market, new Date(now)), latest?.marketState, market === 'krx' && isKrxExtendedHour(new Date(now)))
     : null
   const status = ready && !daily
-    ? dataStatus({ marketLabel: badge?.label ?? null, marketOpen: badge?.open ?? false, delayMinutes, sourceTime: latest?.timestamp ?? null, receivedAt: latest?.collectedAt ?? null, now })
+    // 지연 분은 제목 옆 신선도 칩이 보여 주므로 이 줄에서는 뺀다 (T-240)
+    ? dataStatus({ marketLabel: badge?.label ?? null, marketOpen: badge?.open ?? false, delayMinutes, sourceTime: latest?.timestamp ?? null, receivedAt: latest?.collectedAt ?? null, now, showDelay: false })
     : null
   const details = [
     delayMinutes !== null && lag ? `소스가 약 ${delayMinutes}분 늦은 시세를 제공합니다 (장중 실측, ${formatDate(lag.measuredAt)} ${formatClock(lag.measuredAt, false)} 기준)` : null,
@@ -96,7 +100,7 @@ function PriceAndStatus({ ready, latest, decimals, prefix, suffix, market, daily
       </div>
       {/* 상태 한 줄을 하나의 블록(둥근 테두리)으로 감싼다. 갱신 지연이면 테두리·글자를 진하게 */}
       <div className="mt-1 flex h-5 items-center">
-        {((ready && daily) || (status && status.parts.length > 0)) && (
+        {((ready && daily && latest) || (status && status.parts.length > 0)) && (
           <span
             className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 rounded-full border px-2 py-px text-[11px] leading-4 tabular-nums',
               status?.stale ? 'border-fg/50 font-medium text-fg' : badge?.open ? 'border-fg/25 text-fg-muted' : 'border-line text-fg-muted')}
@@ -104,7 +108,8 @@ function PriceAndStatus({ ready, latest, decimals, prefix, suffix, market, daily
           >
             {badge && <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', badge.open ? 'bg-fg' : 'bg-fg-muted/50')} aria-hidden />}
             <span className="truncate">
-              {ready && daily ? `일별 시세${latest ? ` · 기준일 ${formatDate(latest.timestamp, true)}` : ''}` : status?.parts.join(' · ')}
+              {/* "일별"은 제목 옆 신선도 칩이 보여 주므로 여기는 기준일만 (T-240) */}
+              {ready && daily ? (latest ? `기준일 ${formatDate(latest.timestamp, true)}` : '') : status?.parts.join(' · ')}
             </span>
           </span>
         )}
@@ -146,6 +151,11 @@ export function ChartCard({ title, symbol, ready, decimals, prefix, suffix, mark
   // 소스 지연 (T-162): 고정값 대신 backend가 장중에 측정한 값. 계산 카드는 두 지표 중 늦은 쪽, 일별 지표는 해당 없음
   const sourceLags = useSourceLags()
   const lag = daily ? undefined : spread ? combineLags(sourceLags[spread.long], sourceLags[spread.short]) : sourceLags[symbol]
+  // 신선도 칩 (T-240, D-105): 실시간 · 지연 N분 · 일별 종가를 제목 옆 같은 자리에
+  const freshness = freshnessOf(daily ?? false, daily ? null : delayBadgeMinutes(lag))
+  // 기간 범위 막대 (T-245): 현재 값이 없으면(일별 카드 등) 그래프의 마지막 값
+  const range = rangePosition(chartData.map(point => point.value), latest?.price ?? chartData[chartData.length - 1]?.value ?? null)
+  const formatRangeValue = (value: number) => formatAxisNumber(value, decimals)
 
   return (
     // 등장 효과는 DashboardGrid의 감싸는 요소가 맡는다 (plan.md FQA-04, T-195: 예전에는 카드 안에서 한 번 더 움직였다)
@@ -155,7 +165,10 @@ export function ChartCard({ title, symbol, ready, decimals, prefix, suffix, mark
       <div className="flex h-full flex-col p-5">
         <div className="mb-2 flex items-start justify-between gap-3">
           <div className="min-w-0">
-            <h3 className="mb-1 text-[13px] font-medium text-fg-muted">{title}</h3>
+            <div className="mb-1 flex min-w-0 items-center gap-2">
+              <h3 className="truncate text-[13px] font-medium text-fg-muted">{title}</h3>
+              {ready && <FreshnessChip kind={freshness.kind} label={freshness.label} description={freshness.description} />}
+            </div>
             <PriceAndStatus ready={ready} latest={latest} decimals={decimals} prefix={prefix} suffix={suffix} market={market} daily={daily} lag={lag} />
           </div>
           {latest && change !== undefined && direction && DirectionIcon && (
@@ -164,6 +177,20 @@ export function ChartCard({ title, symbol, ready, decimals, prefix, suffix, mark
               {/* 등락률은 모든 지표에서 % 단위다 (T-27, P-19). 계산 카드는 변화량(%p) */}
               {change > 0 ? '+' : ''}{change.toFixed(spread ? 3 : 2)}{spread ? '%p' : '%'}
             </div>
+          )}
+        </div>
+
+        {/* 기간 범위 막대 (T-245, 화면 아이디어 4): 고른 기간의 최저~최고 사이에서 현재 값의 위치. 증시 자금 흐름 요약의 범위 막대와 같은 표현 */}
+        <div className="mb-2 flex h-3.5 items-center gap-2 text-[10px] tabular-nums text-fg-muted" title={range ? `${activeRange} 최저 ${formatRangeValue(range.min)} · 최고 ${formatRangeValue(range.max)}` : undefined}>
+          {range && (
+            <>
+              <span className="shrink-0">저 {formatRangeValue(range.min)}</span>
+              <span className="relative h-1 flex-1 rounded-full bg-fg/10" aria-hidden>
+                <span className="absolute top-1/2 h-2.5 w-[3px] -translate-x-1/2 -translate-y-1/2 rounded-full bg-fg" style={{ left: `${range.pct}%` }} />
+              </span>
+              <span className="shrink-0">고 {formatRangeValue(range.max)}</span>
+              <span className="sr-only">{`${activeRange} 범위에서 현재 위치 ${Math.round(range.pct)}%`}</span>
+            </>
           )}
         </div>
 

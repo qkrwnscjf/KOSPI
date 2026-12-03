@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { formatDate } from '@/lib/format'
 import { formatReturn, rankSectors, returnDirection, returnIntensity, SECTOR_LABELS } from '@/lib/sectors'
 import { useSectorReturns } from '@/hooks/useSectorReturns'
+import { divergingBar } from '@/lib/rangeBar'
 import { SegmentedControl } from '@/components/common/SegmentedControl'
 import { StatusMessage } from '@/components/common/StatusMessage'
 import { CARD_FRAME, segmentsOf, statusText } from '@/lib/ui'
@@ -81,13 +82,50 @@ function useHorizontalOverflow(deps: unknown[]) {
 const arrowClass =
   'absolute top-1/2 z-10 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-surface text-fg shadow-sm transition-colors hover:border-neon/50 hover:text-neon'
 
+const VIEWS = ['노드', '막대']
+
+// 수익률 순 좌우 막대 (T-245, 화면 아이디어 5): 0을 가운데 두고 오른쪽 상승, 왼쪽 하락. 순위를 바로 읽을 수 있다.
+// 카드 구성은 그대로이고 노드 보기와 전환만 한다. 막대를 누르면 노드처럼 해당 카드로 이동
+function SectorBars({ ranked, maxAbs, range }: { ranked: ReturnType<typeof rankSectors>; maxAbs: number; range: string }) {
+  return (
+    <ol className="flex flex-col gap-1">
+      {ranked.map((sector, index) => {
+        const label = SECTOR_LABELS[sector.symbol] ?? sector.symbol
+        const direction = returnDirection(sector.returnPct)
+        const bar = divergingBar(sector.returnPct, maxAbs)
+        return (
+          <li key={sector.symbol}>
+            <button type="button" onClick={() => scrollToCard(sector.symbol)}
+              aria-label={`${index + 1}위 ${label} ${range} 수익률 ${formatReturn(sector.returnPct)}. 누르면 카드로 이동`}
+              className="grid w-full grid-cols-[20px_88px_minmax(0,1fr)_56px] items-center gap-2 rounded-md px-1 py-0.5 text-left transition-colors hover:bg-fg/5">
+              <span className="text-[10px] tabular-nums text-fg-muted">{index + 1}</span>
+              <span className="truncate text-[11px] font-medium text-fg">{label}</span>
+              <span className="relative h-2.5 rounded-sm bg-fg/5" aria-hidden>
+                <span className="absolute inset-y-0 left-1/2 w-px bg-fg/30" />
+                <span className={cn('absolute inset-y-0 rounded-sm', direction === 'up' ? 'bg-up' : direction === 'down' ? 'bg-down' : 'bg-fg-muted')}
+                  style={{ left: `${bar.left}%`, width: `${bar.width}%` }} />
+              </span>
+              <span className={cn('text-right text-[11px] font-semibold tabular-nums',
+                direction === 'up' ? 'text-up' : direction === 'down' ? 'text-down' : 'text-fg-muted')}>
+                {formatReturn(sector.returnPct)}
+              </span>
+            </button>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 export function SectorNodes() {
   const [range, setRange] = useState('1개월')
+  const [view, setView] = useState('노드')
   const { data, status } = useSectorReturns(range)
   const ranked = rankSectors(data)
   const maxAbs = Math.max(0, ...ranked.map(sector => Math.abs(sector.returnPct ?? 0)))
   const baseTime = Math.max(0, ...ranked.map(sector => sector.lastTime))
-  const { ref: listRef, edges, scrollByPage } = useHorizontalOverflow([status, ranked.length])
+  // 보기를 막대 → 노드로 바꾸면 목록이 새로 붙으므로 넘침도 다시 판단한다
+  const { ref: listRef, edges, scrollByPage } = useHorizontalOverflow([status, ranked.length, view])
 
   return (
     <div className={cn(CARD_FRAME, 'mb-6 w-full p-5')}>
@@ -95,12 +133,17 @@ export function SectorNodes() {
         <h3 className="text-[13px] font-medium text-fg-muted">
           섹터 수익률 <span className="text-[11px]">(기간 첫 거래일 종가 대비, 높은 순{baseTime > 0 ? ` · 기준일 ${formatDate(baseTime, true)}` : ''})</span>
         </h3>
-        <SegmentedControl label="섹터 수익률 기간 선택" options={segmentsOf(RANGES)} value={range} onChange={setRange} />
+        <div className="flex flex-wrap items-center gap-2">
+          <SegmentedControl label="섹터 수익률 보기 방식" options={segmentsOf(VIEWS)} value={view} onChange={setView} />
+          <SegmentedControl label="섹터 수익률 기간 선택" options={segmentsOf(RANGES)} value={range} onChange={setRange} />
+        </div>
       </div>
 
       {status !== 'loaded' || ranked.length === 0 ? (
         // 상태 문구·골격은 공통 (plan.md FQA-08 · 16, T-221 · T-222)
         <StatusMessage message={statusText(status, true)} className="h-28" />
+      ) : view === '막대' ? (
+        <SectorBars ranked={ranked} maxAbs={maxAbs} range={range} />
       ) : (
         // 한 줄로 나열한다. 넓은 화면에서는 고르게 펼치고, 넘치면 좌우 버튼·밀기로 넘긴다
         <div className="relative">

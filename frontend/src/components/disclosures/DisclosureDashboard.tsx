@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { formatWeekday } from '@/lib/format'
+import { divergingCapital, groupByDate } from '@/lib/disclosureView'
 import { ExternalLink } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useTokenColors } from '@/lib/theme'
@@ -101,8 +103,17 @@ function DisclosureFeed({ group, setGroup }: { group: string; setGroup: (group: 
         {message ? (
           <StatusMessage message={message} className={isLoadingText(message) ? 'h-[520px] justify-start py-4' : 'h-[200px]'} />
         ) : (
+          // 접수일별 머리글로 묶는다 (T-245, 화면 아이디어 6). 머리글은 목록을 내려도 위에 붙어 있다
           <ul className="max-h-[520px] overflow-y-auto pr-1">
-            {items.map(item => <DisclosureRow key={item.rceptNo} item={item} />)}
+            {groupByDate(items).map(group => (
+              <li key={group.date}>
+                <div className="sticky top-0 z-[1] flex items-baseline justify-between border-b border-line bg-surface py-1 text-[11px] font-semibold text-fg-muted">
+                  <span className="tabular-nums">{formatGroupDate(group.date)}</span>
+                  <span className="font-normal tabular-nums">{group.items.length}건</span>
+                </div>
+                <ul>{group.items.map(item => <DisclosureRow key={item.rceptNo} item={item} />)}</ul>
+              </li>
+            ))}
           </ul>
         )}
       </div>
@@ -112,6 +123,8 @@ function DisclosureFeed({ group, setGroup }: { group: string; setGroup: (group: 
 }
 
 const formatBucketDate = (date: string) => date.slice(5).replace('-', '/')
+// 속보 머리글 "12/02 (수)". 접수일(서울 날짜) 정오로 요일을 정한다
+const formatGroupDate = (date: string) => `${formatBucketDate(date)} (${formatWeekday(Date.parse(`${date}T12:00:00+09:00`))})`
 
 function CapitalEventsCard({ range, setRange, buckets, top, since, status, weekly }: {
   range: string
@@ -123,11 +136,14 @@ function CapitalEventsCard({ range, setRange, buckets, top, since, status, weekl
   weekly: boolean
 }) {
   const colors = useTokenColors(COLOR_TOKENS)
+  // 위아래 막대 (T-245, 화면 아이디어 6): 주주환원은 0 위, 희석·자사주 처분은 0 아래. 한 기간 안에서 두 방향을 바로 비교한다
   const data = buckets.map(bucket => ({
     date: bucket.date,
-    dilution: toEokWon(bucket.dilution),
-    shareholderReturn: toEokWon(bucket.shareholderReturn),
-    treasuryDisposal: toEokWon(bucket.treasuryDisposal),
+    ...divergingCapital({
+      dilution: toEokWon(bucket.dilution),
+      shareholderReturn: toEokWon(bucket.shareholderReturn),
+      treasuryDisposal: toEokWon(bucket.treasuryDisposal),
+    }),
     counts: bucket,
   }))
   const message = statusMessage(status, data.length === 0, '이 기간에 자본 이벤트 공시가 없습니다')
@@ -136,7 +152,7 @@ function CapitalEventsCard({ range, setRange, buckets, top, since, status, weekl
     <div className={cn(cardClass, 'flex flex-col')}>
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-[13px] font-medium text-fg-muted">
-          자본 이벤트 금액 <span className="text-[11px]">(억원, {weekly ? '주별' : '일별'} 합계 · 정정은 최종본 기준으로 한 번)</span>
+          자본 이벤트 금액 <span className="text-[11px]">(억원, {weekly ? '주별' : '일별'} 합계 · 0 위 주주환원, 0 아래 희석·처분 · 정정은 최종본 기준으로 한 번)</span>
         </h3>
       </div>
       <SegmentedControl className="mb-2" label="자본 이벤트 기간 선택" options={segmentsOf(RANGES)} value={range} onChange={setRange} />
@@ -153,14 +169,15 @@ function CapitalEventsCard({ range, setRange, buckets, top, since, status, weekl
       <div className="relative -mx-2 h-[220px] text-fg">
         <StatusMessage message={message} className="absolute inset-0 z-10" />
         <ResponsiveContainer width="100%" height="100%">
-          <BarChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }} barGap={2} barCategoryGap="20%">
+          <BarChart data={data} margin={{ top: 8, right: 8, left: -12, bottom: 0 }} barCategoryGap="20%" stackOffset="sign">
             <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" strokeOpacity={0.08} />
             <XAxis dataKey="date" axisLine={false} tickLine={false} minTickGap={24}
               tick={{ fill: 'currentColor', fillOpacity: 0.55, fontSize: 10 }}
               tickFormatter={(date: unknown) => (typeof date === 'string' ? formatBucketDate(date) : '')} />
             <YAxis orientation="right" axisLine={false} tickLine={false} width={56}
               tick={{ fill: 'currentColor', fillOpacity: 0.55, fontSize: 10 }}
-              tickFormatter={(value: number) => Math.round(value).toLocaleString('ko-KR')} />
+              tickFormatter={(value: number) => Math.round(Math.abs(value)).toLocaleString('ko-KR')} />
+            <ReferenceLine y={0} stroke="currentColor" strokeOpacity={0.35} />
             <Tooltip
               contentStyle={{ backgroundColor: colors.surface, border: `1px solid ${colors.line}`, borderRadius: 8, fontSize: 11, boxShadow: 'none' }}
               labelFormatter={(date: unknown) => (typeof date === 'string' ? `${weekly ? '주 시작 ' : ''}${date}` : '')}
@@ -168,12 +185,12 @@ function CapitalEventsCard({ range, setRange, buckets, top, since, status, weekl
                 const series = SERIES.find(item => item.key === name)
                 const counts = entry?.payload?.counts
                 const count = !counts ? null : name === 'dilution' ? counts.dilutionCount : name === 'shareholderReturn' ? counts.shareholderReturnCount : counts.treasuryDisposalCount
-                return [`${Math.round(Number(value)).toLocaleString('ko-KR')}억원${count !== null ? ` · ${count}건` : ''}`, series?.label ?? String(name)]
+                return [`${Math.round(Math.abs(Number(value))).toLocaleString('ko-KR')}억원${count !== null ? ` · ${count}건` : ''}`, series?.label ?? String(name)]
               }}
               cursor={{ fill: 'currentColor', fillOpacity: 0.04 }}
             />
             {SERIES.map(series => (
-              <Bar key={series.key} dataKey={series.key} fill={colors[series.token]} radius={[4, 4, 0, 0]} maxBarSize={18} isAnimationActive={false} />
+              <Bar key={series.key} dataKey={series.key} stackId="capital" fill={colors[series.token]} maxBarSize={18} isAnimationActive={false} />
             ))}
           </BarChart>
         </ResponsiveContainer>

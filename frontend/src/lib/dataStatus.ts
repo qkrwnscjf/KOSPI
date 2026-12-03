@@ -24,6 +24,8 @@ export interface DataStatusInput {
   sourceTime: number | null // 소스가 준 시각
   receivedAt: number | null // worker 수집 시각. 없으면 소스 시각으로 대신한다
   now: number
+  // false면 "N분 지연"을 줄에 넣지 않는다(카드 신선도 칩이 보여 줌, T-240). 갱신 지연 판단에는 그대로 쓴다
+  showDelay?: boolean
 }
 
 export interface DataStatus {
@@ -31,10 +33,10 @@ export interface DataStatus {
   stale: boolean
 }
 
-export function dataStatus({ marketLabel, marketOpen, delayMinutes, sourceTime, receivedAt, now }: DataStatusInput): DataStatus {
+export function dataStatus({ marketLabel, marketOpen, delayMinutes, sourceTime, receivedAt, now, showDelay = true }: DataStatusInput): DataStatus {
   const parts: string[] = []
   if (marketLabel) parts.push(marketLabel)
-  if (delayMinutes !== null) parts.push(`${delayMinutes}분 지연`)
+  if (delayMinutes !== null && showDelay) parts.push(`${delayMinutes}분 지연`)
   // 수신 시각이 있으면 "n초 전 수신"(소스 지연과 겹치지 않음). 없으면 예전처럼 소스 시각 기준
   let age: number | null = null
   if (receivedAt !== null) {

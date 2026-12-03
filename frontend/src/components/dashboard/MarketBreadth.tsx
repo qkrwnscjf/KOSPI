@@ -1,10 +1,10 @@
 import { useState } from 'react'
 import { motion } from 'framer-motion'
-import { Bar, BarChart, CartesianGrid, Cell, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
+import { Bar, BarChart, CartesianGrid, Cell, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { cn } from '@/lib/utils'
 import { formatDate } from '@/lib/format'
 import { useTokenColors } from '@/lib/theme'
-import { BREADTH_MARKET_LABELS, BREADTH_MARKETS, breadthShares, formatTradingValue, netAdvancers, type BreadthMarket, type BreadthPoint } from '@/lib/breadth'
+import { advancerShareSeries, BREADTH_MARKET_LABELS, BREADTH_MARKETS, breadthShares, formatTradingValue, netAdvancers, type BreadthMarket, type BreadthPoint } from '@/lib/breadth'
 import { useMarketBreadth } from '@/hooks/useMarketBreadth'
 import type { ChartStatus } from '@/hooks/useMarketData'
 import { CARD_FRAME, segmentsOf, STATUS_TEXT, statusText } from '@/lib/ui'
@@ -28,6 +28,7 @@ function BreadthCard({ market, points, status }: { market: BreadthMarket; points
   const shares = latest ? breadthShares(latest) : null
   const message = statusMessage(status, points.length === 0)
   const data = points.map(point => ({ ...point, net: netAdvancers(point) }))
+  const shareTrend = advancerShareSeries(points)
 
   return (
     <div className={cardClass}>
@@ -58,6 +59,26 @@ function BreadthCard({ market, points, status }: { market: BreadthMarket; points
         <span className="text-fg-muted">보합 {latest ? latest.unchanged.toLocaleString('ko-KR') : '—'}</span>
         <span className="text-down">하락 {latest ? latest.decliners.toLocaleString('ko-KR') : '—'}</span>
       </div>
+
+      {/* 기간 동안 상승 종목 비율 추이 (T-245, 화면 아이디어 3). 50% 가로선 위면 오른 종목이 더 많은 날. 선은 본문색(비율이라 등락 색을 쓰지 않음) */}
+      {shareTrend.series.length > 1 && (
+        <div className="mb-4">
+          <div className="mb-0.5 flex items-baseline justify-between text-[11px] text-fg-muted">
+            <span>상승 종목 비율 추이</span>
+            <span className="tabular-nums">{shareTrend.average === null ? '' : `기간 평균 ${shareTrend.average.toFixed(0)}%`}</span>
+          </div>
+          <div className="-mx-2 h-[44px] text-fg" role="img"
+            aria-label={`상승 종목 비율 추이: 기간 평균 ${shareTrend.average?.toFixed(0) ?? '—'}%, 마지막 ${shareTrend.series[shareTrend.series.length - 1]?.share.toFixed(0) ?? '—'}%`}>
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={shareTrend.series} margin={{ top: 4, right: 8, left: 8, bottom: 2 }}>
+                <YAxis hide domain={[0, 100]} />
+                <ReferenceLine y={50} stroke="currentColor" strokeOpacity={0.25} strokeDasharray="3 3" />
+                <Line type="monotone" dataKey="share" stroke="currentColor" strokeWidth={1.5} dot={false} isAnimationActive={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
 
       <h4 className="mb-1 text-[11px] font-medium text-fg-muted">순상승 종목 수 (상승 − 하락)</h4>
       <div className="relative -mx-2 h-[160px] text-fg">

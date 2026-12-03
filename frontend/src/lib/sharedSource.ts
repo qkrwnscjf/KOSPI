@@ -37,6 +37,10 @@ export function createClock(intervalMs: number, now: () => number = () => Date.n
   return { subscribe: source.subscribe, getSnapshot: () => current, size: source.size }
 }
 
+// 앱 전체의 1초 시계 하나 (T-193 · T-243): 카드의 "n초 전"과 시장 시계 띠의 현지 시각이 같은 타이머를 쓴다.
+// 만들 때는 타이머를 켜지 않고, 첫 구독자가 생길 때 켠다
+export const appSecondClock = createClock(1000)
+
 // 알림 간격 제한 (FQA-01, T-192): 자주 바뀌는 값(마지막 수신 시각)을 intervalMs에 한 번만 알린다.
 // 간격 안에 다시 바뀌면 간격이 끝날 때 한 번 더 알려 마지막 값이 늦게라도 화면에 남게 한다.
 export function createThrottledNotifier(notify: () => void, intervalMs: number, now: () => number = () => Date.now()) {

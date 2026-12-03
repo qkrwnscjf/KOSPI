@@ -29,6 +29,10 @@ export function formatClock(ms: number, withSeconds = true) {
   return withSeconds ? `${time}:${second}` : time
 }
 
+// 서울 기준 요일 한 글자 "수" (현재 시각 시계, T-243)
+const SEOUL_WEEKDAY = new Intl.DateTimeFormat('ko-KR', { timeZone: 'Asia/Seoul', weekday: 'short' })
+export const formatWeekday = (ms: number) => SEOUL_WEEKDAY.format(new Date(ms))
+
 export function formatDate(ms: number, withYear = false) {
   const { year, month, day } = seoulParts(ms)
   const monthDay = `${month}/${day}`

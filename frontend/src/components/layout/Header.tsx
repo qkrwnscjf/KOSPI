@@ -9,6 +9,8 @@ import { useConnectionStatus, useLatestTick } from '@/hooks/useMarketData'
 import { useTheme } from '@/lib/theme'
 import { formatNumber } from '@/lib/format'
 import type { TickData } from '@/lib/marketSocket'
+import { FRESHNESS_DESCRIPTION, FRESHNESS_LEGEND } from '@/lib/freshness'
+import { FreshnessMark } from '@/components/common/FreshnessChip'
 
 // 왼쪽 사이드바 (docs/Task_ORDER.md T-68, D-54)
 // 데스크톱(lg 이상): 왼쪽에 고정된 세로 메뉴, 아래쪽에 지수 · 연결 상태 · 테마 전환
@@ -38,6 +40,22 @@ function SidebarQuote({ label, tick }: { label: string; tick: TickData | null })
           </span>
         )}
       </span>
+    </div>
+  )
+}
+
+// 카드 신선도 칩의 범례 (docs/Task_ORDER_2026-12.md T-240, D-105). 모양과 뜻을 한 번 알려 준다
+function FreshnessLegend() {
+  return (
+    <div className="flex flex-col gap-1.5" aria-label="카드 데이터 표시 범례">
+      <span className="text-[10px] font-semibold tracking-[0.2em] text-fg-muted">데이터 표시</span>
+      {FRESHNESS_LEGEND.map(item => (
+        <div key={item.kind} className="flex items-center gap-2 text-[11px]" title={FRESHNESS_DESCRIPTION[item.kind]}>
+          <span className="flex w-2 justify-center"><FreshnessMark kind={item.kind} /></span>
+          <span className="font-medium text-fg">{item.label}</span>
+          <span className="truncate text-[10px] text-fg-muted">{item.hint}</span>
+        </div>
+      ))}
     </div>
   )
 }
@@ -195,6 +213,7 @@ export function Sidebar({ activeCategory, onCategoryChange }: SidebarProps) {
 
         {/* 데스크톱 아래쪽: 지수 · 연결 상태 · 테마 전환 */}
         <div className={cn('mt-auto hidden flex-col gap-4 border-t border-line pt-5 lg:flex', collapsed ? 'items-center px-0' : 'px-2')}>
+          {!collapsed && <FreshnessLegend />}
           {!collapsed && (
             <div className="flex flex-col gap-2">
               <SidebarQuote label="KOSPI" tick={kospi} />

@@ -98,3 +98,22 @@ export function isMarketOpen(market: MarketId, now: Date, usEarlyCloses: Readonl
   if (day === 5) return minutes < hm(17)
   return true
 }
+
+// 시장 시계 띠 (docs/Task_ORDER_2026-12.md T-241, D-105): 지금부터 시간표상 열림/닫힘이 바뀌는 첫 시각(ms). 기간 안에 없으면 null.
+// 화면 전용 도우미라 backend 규칙에는 대응하는 함수가 없다(규칙 자체는 위 isMarketOpen 그대로).
+// 모든 장 시작·마감은 현지 시각 :00 · :30이고(특수 거래일·조기 폐장 포함), 다섯 시간대의 UTC 시차는 정시 단위라
+// 30분 단위 UTC 시각만 차례로 보면 된다(8일 = 384번). 공휴일은 시간표로 알 수 없어 반영하지 않는다
+const HALF_HOUR_MS = 30 * 60_000
+export function nextSessionChange(
+  market: MarketId,
+  now: Date,
+  horizonMs = 8 * 24 * 60 * 60_000,
+  usEarlyCloses: Readonly<Record<string, { close: number }>> = US_EARLY_CLOSES,
+): number | null {
+  const nowMs = now.getTime()
+  const openNow = isMarketOpen(market, now, usEarlyCloses)
+  for (let at = Math.floor(nowMs / HALF_HOUR_MS) * HALF_HOUR_MS + HALF_HOUR_MS; at <= nowMs + horizonMs; at += HALF_HOUR_MS) {
+    if (isMarketOpen(market, new Date(at), usEarlyCloses) !== openNow) return at
+  }
+  return null
+}
