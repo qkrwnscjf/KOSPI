@@ -133,7 +133,14 @@ export async function runBackfillOnce() {
   }
 
   // 재계산 범위는 과거 봉을 넣기 전에 정한다 (QA-08 / P2-2, T-179). 원본 보관 기간(3시간)보다 오래된 집계 버킷이 있으면 이미 운영한 DB다
-  const existing = await dbPool.query(`SELECT EXISTS (SELECT 1 FROM market_5m WHERE bucket < now() - INTERVAL '3 hours') AS found`);
+  // H-5 (T-236): 5분 봉은 7일만 보관하므로, 스택을 오래 꺼 둔 운영 DB에서도 비어 있을 수 있다. 그때 'full'로 판단하면 1일 봉 1년치를
+  // 30일만 남은 1시간 봉으로 다시 계산해 지워 버린다(B-101과 같은 원리). 그래서 1년 보관하는 1일 봉으로 판단한다.
+  // 실시간으로 만든 1일 버킷은 원본(3시간)·5분 봉 갱신 범위 때문에 2일보다 오래될 수 없으므로, 2일보다 오래된 1일 버킷이 있으면 운영한 DB다
+  // 기존 조건(원본 보관 3시간보다 오래된 5분 버킷, T-179)도 함께 본다: 3시간 ~ 2일만 운영한 DB를 빈 DB로 보지 않게 (QA 점검 2026-12-03)
+  const existing = await dbPool.query(
+    `SELECT EXISTS (SELECT 1 FROM market_5m WHERE bucket < now() - INTERVAL '3 hours')
+         OR EXISTS (SELECT 1 FROM market_1d WHERE bucket < now() - INTERVAL '2 days') AS found`
+  );
   const refreshScope = backfillRefreshScope(existing.rows[0]?.found === true);
   console.log(`Backfill version ${BACKFILL_VERSION} starting (${YAHOO_KEYS.length} symbols x ${RANGES.length} ranges, aggregate refresh: ${refreshScope})...`);
   let inserted = 0;
@@ -159,8 +166,19 @@ export async function runBackfillOnce() {
   // 빈 DB면 집계를 아래 단계부터 전체 갱신한다 (계층형이라 순서가 중요, D-23).
   // 이미 운영한 DB면 전체 갱신이 기존 집계를 지우므로 하지 않는다(T-179, 위 refreshScope)
   if (refreshScope === 'full') {
-    for (const view of ['market_5m', 'market_1h', 'market_1d']) {
-      await dbPool.query(`CALL refresh_continuous_aggregate('${view}', NULL, NULL)`);
+    // H-5 (T-236): 5분·1시간 봉 보관이 7일·30일이라, 전체 재계산 도중 보관 작업이 돌면 아래 단계가 지워진 뒤 위 단계를 다시 계산해
+    // 1시간·1일 봉이 지워진다. 재계산하는 동안만 두 보관 작업을 멈췄다가 되돌린다(QA 점검 2026-12-03)
+    const retentionJobs = `SELECT j.job_id FROM timescaledb_information.jobs j
+       JOIN timescaledb_information.continuous_aggregates ca
+         ON ca.materialization_hypertable_schema = j.hypertable_schema AND ca.materialization_hypertable_name = j.hypertable_name
+       WHERE j.proc_name = 'policy_retention' AND ca.view_name IN ('market_5m', 'market_1h')`;
+    await dbPool.query(`SELECT alter_job(job_id, scheduled => false) FROM (${retentionJobs}) jobs`);
+    try {
+      for (const view of ['market_5m', 'market_1h', 'market_1d']) {
+        await dbPool.query(`CALL refresh_continuous_aggregate('${view}', NULL, NULL)`);
+      }
+    } finally {
+      await dbPool.query(`SELECT alter_job(job_id, scheduled => true) FROM (${retentionJobs}) jobs`);
     }
   } else {
     console.warn('Backfill: aggregates already exist, skipping the full refresh so live buckets are kept; past bars stay covered by daily and fill tables.');
@@ -220,7 +238,7 @@ export async function runDailyHistoryBackfill(producer: Producer) {
     if (gapDue) lastGapFetchAt.set(symbol, now);
     calls += 1;
     try {
-      const allRows = toDailyRows(await fetchBars(symbol, '1d', 366), now);
+      const allRows = toDailyRows(await fetchBars(symbol, '1d', 366), now, undefined, YAHOO_MARKET[symbol]);
       // 이음매 채우기는 1년치 전부(이미 있는 날짜는 건너뜀), 빠진 날 메우기는 그 날짜만 넣는다(집계가 있는 날의 중복 행을 만들지 않음)
       const gapSet = new Set(gaps);
       const rows = seam ? allRows : allRows.filter(row => gapSet.has(new Date(row.time).toISOString().slice(0, 10)));
@@ -271,7 +289,7 @@ export async function runOfficialCloseRefresh(producer: Producer) {
     calls += 1;
     try {
       // 등락 계산에 직전 봉이 하나 더 필요해 하루 더 받는다
-      const rows = toDailyRows(await fetchBars(symbol, '1d', CLOSE_FIX_DAYS + 1), now, sessionEnd + CLOSE_FIX_MARGIN_MS);
+      const rows = toDailyRows(await fetchBars(symbol, '1d', CLOSE_FIX_DAYS + 1), now, sessionEnd + CLOSE_FIX_MARGIN_MS, YAHOO_MARKET[symbol]);
       await sendDailyRows(producer, symbol, rows, true);
       sent += rows.length;
       officialCloseLastSuccess.set({ symbol }, Math.floor(now / 1000));

@@ -549,7 +549,63 @@ const MIGRATIONS: Migration[] = [
       $$`,
     ],
   },
+  {
+    version: 17,
+    name: 'T-239 delete the 4 Saturday-dated US rate rows (2026-11-28) in index_daily_yahoo',
+    cleanup: true,
+    statements: [
+      // 2026-12-02 사용자 승인("11/28 토요일 4행 일괄삭제"). QA-46: 11/27(금, 조기 폐장일) 봉이 서울 날짜 표식 때문에 11/28(토)로 저장된 행.
+      // T-239 수정 뒤 11/27 행은 따로 들어왔고, 이 4행은 다시 생기지 않는다. 지우는 대상은 정확히 이 4개 지표의 서울 날짜 11/28 Yahoo 행뿐이다.
+      // 대상이 4행보다 많으면(예상과 다르면) 지우지 않고 오류로 멈춘다: 기록되지 않아 표는 그대로 남고, 기동 로그에 건수가 나온다
+      `DO $$
+      DECLARE matched bigint;
+      BEGIN
+        SELECT count(*) INTO matched FROM index_daily_yahoo
+        WHERE symbol IN ('US10Y', 'US13W', 'US5Y', 'US30Y')
+          AND time >= TIMESTAMPTZ '2026-11-28 00:00:00+09' AND time < TIMESTAMPTZ '2026-11-29 00:00:00+09';
+        IF matched > 4 THEN
+          RAISE EXCEPTION 'expected at most 4 rows on 2026-11-28, found %; nothing deleted', matched;
+        END IF;
+        DELETE FROM index_daily_yahoo
+        WHERE symbol IN ('US10Y', 'US13W', 'US5Y', 'US30Y')
+          AND time >= TIMESTAMPTZ '2026-11-28 00:00:00+09' AND time < TIMESTAMPTZ '2026-11-29 00:00:00+09';
+        RAISE NOTICE 'migration 17 deleted % rows', matched;
+      END
+      $$`,
+    ],
+  },
+  {
+    version: 18,
+    name: 'T-236 shorten aggregate retention to what the screens use (market_5m 7 days, market_1h 30 days)',
+    // 정책만 바꾸는 단계라 뒤 마이그레이션의 전제가 아니다. 실패해도 REST를 멈추지 않고 다음 기동에 다시 시도한다(그동안 보관이 길 뿐, retention_overdue가 알림)
+    cleanup: true,
+    statements: [
+      // plan.md 6.2 H-5, BENCHMARK B-113. 2026-12-03 사용자 지시("백엔드 작업 전부 일괄")로 진행하는 되돌릴 수 없는 삭제:
+      // 보관 작업이 다음에 돌 때 7일보다 오래된 5분 봉, 30일보다 오래된 1시간 봉이 지워진다. 1일 봉(market_1d)은 1년 그대로.
+      // 화면은 5분 봉을 1일 그래프(24시간)에만, 1시간 봉을 1주 그래프(7일)에만 쓴다.
+      // 계층 불변 조건(AGGREGATE_RETENTION 시험): 5분 보관(7일) > 1시간 집계의 갱신 범위(2일), 1시간 보관(30일) > 1일 집계의 갱신 범위(7일).
+      // 그래야 위 단계가 다시 계산할 때 이미 지워진 아래 단계 구간을 읽지 않는다(지운 구간을 다시 계산하면 위 단계 봉이 지워짐, B-101).
+      // 정책만 바꾸는 문장이라 데이터를 직접 지우지 않으며, 실패하면 기록되지 않고 다음 기동에 다시 시도한다
+      `SELECT remove_retention_policy('market_5m', if_exists => true)`,
+      `SELECT add_retention_policy('market_5m', drop_after => INTERVAL '7 days', if_not_exists => true)`,
+      `SELECT remove_retention_policy('market_1h', if_exists => true)`,
+      `SELECT add_retention_policy('market_1h', drop_after => INTERVAL '30 days', if_not_exists => true)`,
+      // 새 보관 작업을 바로 한 번 실행되게 한다(마이그레이션 4와 같은 방식). 주기(1일)는 그대로
+      `SELECT alter_job(j.job_id, next_start => now())
+       FROM timescaledb_information.jobs j
+       JOIN timescaledb_information.continuous_aggregates ca
+         ON ca.materialization_hypertable_schema = j.hypertable_schema AND ca.materialization_hypertable_name = j.hypertable_name
+       WHERE j.proc_name = 'policy_retention' AND ca.view_name IN ('market_5m', 'market_1h')`,
+    ],
+  },
 ];
+
+// 집계 보관·갱신 범위 (H-5, T-236). 마이그레이션 2 · 3 · 18의 값과 같아야 하고, 시험이 계층 불변 조건을 확인한다
+export const AGGREGATE_RETENTION = {
+  market_5m: { retentionDays: 7, refreshStartOffsetDays: 2 / 24 },
+  market_1h: { retentionDays: 30, refreshStartOffsetDays: 2 },
+  market_1d: { retentionDays: 365, refreshStartOffsetDays: 7 },
+} as const;
 
 // 집계의 실제 저장 테이블(materialization hypertable)을 찾아 청크 간격을 바꾼다 (T-31).
 // 데이터가 들어가기 전에 호출해야 모든 청크가 새 간격으로 만들어진다.

@@ -25,6 +25,7 @@ import { clampWindow, mergeWindows, planLateRefresh, POLICY_START_OFFSET_MS, SAF
 import { runDlqReplay } from './dlq-replay.js';
 import { chunkForParams } from './sql-chunks.js';
 import { createTicksBatchHandler } from './ticks-batch.js';
+import { createTopicBackoff, isKafkaClientError } from './topic-backoff.js';
 import { registerShutdown } from '../shutdown.js';
 
 // DB 적재 컨슈머 (docs/Task_ORDER.md T-12, D-18)
@@ -195,7 +196,7 @@ async function handleDailyBatch({ batch, resolveOffset, heartbeat }: EachBatchPa
       await sendToDlq(dlqProducer, { consumer: CONSUMER_NAME, topic: batch.topic, partition: batch.partition, message, reason });
     }
   }
-  // 예외는 그대로 던져서 오프셋을 확정하지 않는다 (kafkajs가 다시 시도)
+  // 예외는 그대로 던져서 오프셋을 확정하지 않는다 (handleBatchIsolated가 이 토픽만 잠시 멈췄다가 같은 위치부터 다시 받음, T-234)
   if (ticks.length > 0) indexDailyRowsUpserted.inc({}, await upsertIndexDaily(lastByKey(ticks, tick => `${tick.symbol}|${tick.timestamp}`)));
   for (let index = 0; index < disclosures.length; index += 500) {
     const chunk = lastByKey(disclosures.slice(index, index + 500), item => item.rceptNo);
@@ -555,11 +556,35 @@ async function sendRejectedToDlq(payload: EachBatchPayload, message: KafkaMessag
   await sendToDlq(dlqProducer, { consumer: CONSUMER_NAME, topic: batch.topic, partition: batch.partition, message, reason });
 }
 
+// 토픽별 장애 격리 (H-3, T-234): 저장에 실패한 토픽만 잠시 멈추고 다른 토픽은 계속 저장한다
+const topicBackoff = createTopicBackoff();
+const topicPausedTotal = new Counter('kospi_sink_topic_paused_total', 'Times a topic was paused after a failed batch (other topics keep storing), by topic');
+
+async function handleBatchIsolated(payload: EachBatchPayload) {
+  const { topic } = payload.batch;
+  const handler = BATCH_HANDLERS[topic];
+  if (!handler) return;
+  try {
+    // 값 오류는 그 메시지만 DLQ로 보내고, 결정적 오류는 3번 실패 뒤 한 건씩 저장해 본다 (T-154, T-210)
+    await runIsolated(payload, handler, (message, code) => sendRejectedToDlq(payload, message, code));
+    topicBackoff.succeeded(topic);
+  } catch (error) {
+    if (isKafkaClientError(error)) throw error;
+    // 오프셋은 확정하지 않았으므로 다시 열리면 같은 위치부터 다시 받는다. 로그에는 오류 코드만 남긴다(값이 들어갈 수 있음)
+    const { count, delayMs } = topicBackoff.failed(topic);
+    topicPausedTotal.inc({ topic });
+    console.warn(`DB sink paused ${topic} for ${Math.round(delayMs / 1000)}s after ${count} consecutive failed batch(es) (${dbErrorCode(error)}); other topics keep storing`);
+    const resume = payload.pause();
+    setTimeout(resume, delayMs).unref();
+  }
+}
+
 // 품질 검사 (T-119): 15분마다 읽기 전용으로 확인해 dq_results와 지표에 남긴다. 실패해도 적재에는 영향이 없다
 const DQ_INTERVAL_MS = Number.parseInt(process.env.DQ_INTERVAL_MS ?? '', 10) || 15 * 60_000;
 const DQ_FIRST_DELAY_MS = Number.parseInt(process.env.DQ_FIRST_DELAY_MS ?? '', 10) || 10 * 60_000;
 const DQ_STATUS_CODE: Record<DqStatus, number> = { ok: 0, warn: 1, fail: 2, error: 3 };
 const dqStatus = new Gauge('kospi_dq_status', 'Latest data quality check status by dataset and check (0 ok, 1 warn, 2 fail, 3 error)');
+const DQ_INFO_CHECKS = new Set(['coverage_5m', 'stored_vs_sent']);
 const dqObserved = new Gauge('kospi_dq_observed', 'Latest data quality check observed value by dataset and check');
 
 async function runDataQuality() {
@@ -574,7 +599,9 @@ async function runDataQuality() {
     }
     const count = (status: DqStatus) => results.filter(result => result.status === status).length;
     const items = results.filter(result => result.status !== 'ok').map(result => ({ dataset: result.dataset, check: result.check, status: result.status, observed: result.observed, detail: result.detail }));
-    console.log(`[dq] ${JSON.stringify({ checks: results.length, ok: count('ok'), warn: count('warn'), fail: count('fail'), error: count('error'), ms: Date.now() - startedAt, items })}`);
+    // 지표 전용 검사의 값은 상태가 ok여도 남긴다(H-4 대조 건수, H-6 커버리지 %, T-235 · T-237). 공개 지표 이름·숫자만
+    const info = Object.fromEntries(results.filter(result => DQ_INFO_CHECKS.has(result.check)).map(result => [result.check, { observed: result.observed, detail: result.detail.slice(0, 3) }]));
+    console.log(`[dq] ${JSON.stringify({ checks: results.length, ok: count('ok'), warn: count('warn'), fail: count('fail'), error: count('error'), ms: Date.now() - startedAt, items, info })}`);
   } catch (error) {
     console.error(`[dq] failed: ${error instanceof Error ? error.message : 'unexpected_error'}`);
   }
@@ -790,12 +817,8 @@ async function run() {
 
   await consumer.run({
     eachBatchAutoResolve: false,
-    eachBatch: async payload => {
-      // 토픽별로 나눠 처리한다. 값 오류는 그 메시지만 DLQ로 보내고, 결정적 오류는 3번 실패 뒤 한 건씩, 일시적 오류는 다시 시도한다 (T-154, T-210)
-      const handler = BATCH_HANDLERS[payload.batch.topic];
-      if (!handler) return;
-      await runIsolated(payload, handler, (message, code) => sendRejectedToDlq(payload, message, code));
-    },
+    // 토픽별로 나눠 처리한다. 실패한 토픽은 그 토픽만 잠시 멈춘다(컨슈머 전체를 다시 시작하지 않음, H-3 T-234)
+    eachBatch: handleBatchIsolated,
   });
 
   console.log('DB sink consumer started.');

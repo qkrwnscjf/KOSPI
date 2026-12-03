@@ -3,14 +3,16 @@
 // 상태: ok = 이상 없음, warn = 확인 필요(공휴일 등 정상일 수도 있음), fail = 데이터가 틀렸거나 수집 전체가 멈춤, error = 검사 자체 실패.
 // detail에는 공개 시세의 심볼·날짜만 넣는다.
 
-import { KRX_DAILY_KEYS } from '../../shared/krx-indices.js';
+import { KRX_DAILY_INDICES, KRX_DAILY_KEYS, KRX_HISTORY_INDICES } from '../../shared/krx-indices.js';
+import { ENDPOINT_PATHS } from '../krx/krx-index-daily.js';
+import { BREADTH_ENDPOINTS } from '../krx/krx-breadth.js';
 import { MARKET_FLOW_METRICS } from '../../shared/market-flows.js';
 import { KRX_STOCK_BY_CODE, YAHOO_KEYS, type YahooSymbolKey } from '../../shared/symbols.js';
 import { BAR_RESOLUTIONS, type BarResolution } from '../../shared/yahoo-bars.js';
 import { latestSessionEnd, MARKETS, YAHOO_MARKET, type MarketId } from '../ingestion/market-hours.js';
 import { safeLogText } from '../http-json.js';
 import { usesOfficialDailyClose } from './daily-history.js';
-import { FILL_PLANS, findGap, needsFill } from './intraday-fill.js';
+import { FILL_PLANS, findGap, needsFill, slotCoverage } from './intraday-fill.js';
 
 export type DqStatus = 'ok' | 'warn' | 'fail' | 'error';
 export interface DqResult {
@@ -79,8 +81,9 @@ export function evalMissingDays(expected: readonly string[], present: ReadonlyMa
 // 표마다 (보관 기간 + 청크 간격 + 여유). 보관 정책은 청크 전체가 기간을 넘겨야 지우므로 청크 간격만큼 더 남을 수 있다.
 export const RETENTION_LIMITS: Record<string, { column: string; limitMs: number }> = {
   market_ticks: { column: 'time', limitMs: 6 * HOUR },
-  market_5m: { column: 'bucket', limitMs: YEAR + 8 * DAY },
-  market_1h: { column: 'bucket', limitMs: YEAR + 31 * DAY },
+  // 5분 7일 · 1시간 30일 보관 (마이그레이션 18, H-5 T-236) + 청크 간격 7일 · 30일 + 여유 1일
+  market_5m: { column: 'bucket', limitMs: 15 * DAY },
+  market_1h: { column: 'bucket', limitMs: 61 * DAY },
   market_1d: { column: 'bucket', limitMs: YEAR + 31 * DAY },
   index_daily_krx: { column: 'time', limitMs: YEAR + 91 * DAY },
   index_daily_yahoo: { column: 'time', limitMs: YEAR + 91 * DAY },
@@ -171,6 +174,7 @@ async function yahooQuoteChecks(query: QueryFn, nowMs: number): Promise<DqResult
     issues('yahoo_quote', 'price_jump', jumps.rows.map(row => row.symbol)),
     issues('yahoo_quote', 'rate_consistency', rates.rows.map(row => rateIssueDetail(row))),
     ...(await Promise.all(BAR_RESOLUTIONS.map(resolution => graphGap(query, resolution, nowMs)))),
+    await coverage(query, nowMs),
   ];
 }
 
@@ -191,6 +195,34 @@ async function graphGap(query: QueryFn, resolution: BarResolution, nowMs: number
   const fetched = new Map(runs.rows.map(row => [row.symbol as string, row.ms as number]));
   const gaps = YAHOO_KEYS.filter(key => needsFill(findGap(times.get(key) ?? [], YAHOO_MARKET[key], resolution, nowMs, fetched.get(key) ?? null), resolution));
   return issues('yahoo_quote', `graph_gap_${resolution}`, gaps);
+}
+
+// 수집 커버리지 (plan.md 6.2 H-6, T-237, BENCHMARK B-114): 최근 24시간 동안 시간표상 장이 열린 5분 칸 중
+// 실시간 원본으로 만든 5분 봉이 있는 칸의 비율(%). observed는 27개 지표 전체 비율이고 kospi_dq_observed로 Prometheus에 나간다.
+// 꺼져 있던 시간·공휴일에도 낮아지므로 상태는 항상 ok(지표 전용). 공백 경고는 graph_gap이 맡는다. 80% 미만 지표만 detail에 남긴다
+export const COVERAGE_DETAIL_BELOW = 80;
+export function evalCoverage(times: ReadonlyMap<string, readonly number[]>, nowMs: number): DqResult {
+  let open = 0;
+  let covered = 0;
+  const low: string[] = [];
+  for (const key of YAHOO_KEYS) {
+    // VIX는 값이 미국 장 시간에만 바뀌어 신선도 검사처럼 미국 장 기준으로 센다
+    const result = slotCoverage(times.get(key) ?? [], key === 'VIX' ? 'us_equity' : YAHOO_MARKET[key], nowMs);
+    open += result.open;
+    covered += result.covered;
+    const pct = result.open === 0 ? null : (result.covered / result.open) * 100;
+    if (pct !== null && pct < COVERAGE_DETAIL_BELOW) low.push(`${key}:${Math.round(pct)}%`);
+  }
+  // 열린 칸이 하나도 없으면(모든 시장이 닫혀 있던 24시간) 빠진 칸도 없으므로 100
+  const observed = open === 0 ? 100 : Math.round((covered / open) * 1000) / 10;
+  return { dataset: 'yahoo_quote', check: 'coverage_5m', status: 'ok', observed, expected: null, detail: open === 0 ? ['no_open_slots'] : low.slice(0, DETAIL_LIMIT) };
+}
+
+async function coverage(query: QueryFn, nowMs: number): Promise<DqResult> {
+  const { rows } = await query(
+    `SELECT symbol, array_agg((extract(epoch FROM bucket) * 1000)::float8) AS times FROM market_5m WHERE bucket >= now() - INTERVAL '24 hours' GROUP BY symbol`
+  );
+  return evalCoverage(new Map(rows.map(row => [row.symbol as string, row.times as number[]])), nowMs);
 }
 
 // 일봉 날짜가 잘못 붙었는지 (plan.md QA-45, T-223, BENCHMARK B-95): 서울 기준 주말이거나, 서울 날짜가 오늘보다 뒤이면 잘못이다.
@@ -341,6 +373,50 @@ async function kofiaChecks(query: QueryFn): Promise<DqResult[]> {
   ];
 }
 
+// 보낸 수 ≤ 저장 수 (plan.md 6.2 H-4, T-235, BENCHMARK B-112)
+// 성립하는 부등식이 있는 두 곳만 본다(sent는 바뀐 값만 세고 재시작하면 다시 보내므로 쓰지 않는다):
+// - KRX 지수: 정상 실행의 유효 행 수(received − dropped = 맞춘 대상 지수 수, krx-collector.ts)는 이번이나 앞선 실행에서 모두 Kafka로 갔다
+//   (lastSent는 전송 성공 뒤에만 기록). 그러므로 (엔드포인트, 날짜)마다 저장된 그 엔드포인트 지표 수 ≥ 유효 행 수의 최댓값이다
+// - 시장 폭: krx_stock 실행이 ok면 그 시장·날짜의 요약 1행이 Kafka로 갔다(요약이 없으면 partial)
+// 실행 기록이 데이터보다 먼저 저장될 수 있어 끝난 지 30분 지난 실행만, ingestion_runs 보관(30일) 안에서 본다.
+// 처음 도입이라 warn으로 둔다(거짓 경고가 없음을 확인한 뒤 fail로 올릴지 정함)
+export interface StoredVsSent { endpoint: string; day: string; expected: number; stored: number }
+export const evalStoredVsSent = (rows: readonly StoredVsSent[]) =>
+  rows.filter(row => row.stored < row.expected).map(row => `${row.endpoint}:${row.day}:${row.stored}/${row.expected}`);
+
+const INDEX_ENDPOINTS = [...Object.entries(KRX_DAILY_INDICES), ...Object.entries(KRX_HISTORY_INDICES)]
+  .map(([symbol, { endpoint }]) => [symbol, ENDPOINT_PATHS[endpoint]] as const);
+// 대상 날짜도 360일 안으로 제한한다: 수집기 과거 채우기(370일)가 보관(1년) 경계의 날짜를 받으면 곧 지워져 거짓 경고가 나므로 (QA 점검 2026-12-03)
+const SETTLED_RUNS = `status = 'ok' AND target_from = target_to AND target_from >= current_date - 360
+  AND started_at >= now() - INTERVAL '30 days' AND finished_at < now() - INTERVAL '30 minutes'`;
+const closeAt = (day: string) => `((${day} + TIME '15:30') AT TIME ZONE 'Asia/Seoul')`;
+
+async function storedVsSent(query: QueryFn): Promise<DqResult> {
+  const index = await query(
+    `WITH runs AS (
+       SELECT endpoint, target_from AS day, max(received - dropped_total) AS expected FROM ingestion_runs
+       WHERE source = 'krx_index' AND ${SETTLED_RUNS} AND endpoint = ANY($2::text[]) GROUP BY 1, 2)
+     -- 같은 지수가 이름만 달리 두 행으로 와도 저장은 (symbol, time) 1행이므로, 기대값을 그 엔드포인트의 대상 지표 수로 자른다 (QA 점검 2026-12-03)
+     SELECT r.endpoint, to_char(r.day, 'YYYY-MM-DD') AS day, LEAST(r.expected, count(m.symbol))::int AS expected, count(k.symbol)::int AS stored
+     FROM runs r JOIN unnest($1::text[], $2::text[]) AS m(symbol, endpoint) ON m.endpoint = r.endpoint
+     LEFT JOIN index_daily_krx k ON k.symbol = m.symbol AND k.time = ${closeAt('r.day')}
+     GROUP BY r.endpoint, r.day, r.expected`,
+    [INDEX_ENDPOINTS.map(([symbol]) => symbol), INDEX_ENDPOINTS.map(([, path]) => path)]
+  );
+  const breadthEndpoints = Object.values(BREADTH_ENDPOINTS);
+  const breadth = await query(
+    `SELECT r.endpoint, to_char(r.day, 'YYYY-MM-DD') AS day, 1 AS expected, count(b.market)::int AS stored
+     FROM (SELECT DISTINCT endpoint, target_from AS day FROM ingestion_runs WHERE source = 'krx_stock' AND ${SETTLED_RUNS} AND endpoint = ANY($2::text[])) r
+     JOIN unnest($1::text[], $2::text[]) AS m(market, endpoint) ON m.endpoint = r.endpoint
+     LEFT JOIN market_breadth b ON b.market = m.market AND b.time = ${closeAt('r.day')}
+     GROUP BY 1, 2`,
+    [breadthEndpoints.map(item => item.market), breadthEndpoints.map(item => item.path)]
+  );
+  const rows = [...index.rows, ...breadth.rows] as StoredVsSent[];
+  const missing = evalStoredVsSent(rows);
+  return missing.length > 0 ? issues('ingestion', 'stored_vs_sent', missing) : { ...issues('ingestion', 'stored_vs_sent', []), detail: [`compared:${rows.length}`] };
+}
+
 async function ingestionChecks(query: QueryFn): Promise<DqResult[]> {
   const latest = await query(`SELECT source, extract(epoch FROM now() - max(started_at))::float8 * 1000 AS age_ms FROM ingestion_runs WHERE status IN ('ok', 'empty') GROUP BY source`);
   const ages = new Map(latest.rows.map(row => [row.source as string, row.age_ms as number]));
@@ -356,6 +432,7 @@ async function ingestionChecks(query: QueryFn): Promise<DqResult[]> {
     issues('ingestion', 'run_recent', stale),
     issues('ingestion', 'run_errors', failing),
     issues('ingestion', 'drop_ratio', dropping),
+    await storedVsSent(query),
   ];
 }
 

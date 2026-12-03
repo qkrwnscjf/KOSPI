@@ -1,9 +1,10 @@
 import { Kafka } from 'kafkajs';
-import type { KafkaMessage, Producer } from 'kafkajs';
+import type { Admin, ConfigResourceTypes, KafkaMessage, Producer } from 'kafkajs';
 import 'dotenv/config';
 import { Counter } from './metrics.js';
 import { readIntSetting } from './int-setting.js';
-import { dlqTopicFor, TOPICS, topicDefinitions } from './topics.js';
+import { configChanges, dlqTopicFor, expiredMessageCount, MANAGED_TOPIC_CONFIGS, TOPICS, topicDefinitions } from './topics.js';
+import type { TopicDefinition } from './topics.js';
 
 export const kafka = new Kafka({
   clientId: 'kospi-dashboard',
@@ -44,9 +45,85 @@ export async function ensureTopics() {
     if (ticks.partitions.length !== TICKS_PARTITIONS) {
       console.warn(`Topic ${TOPICS.ticks} has ${ticks.partitions.length} partitions, configured ${TICKS_PARTITIONS}.`);
     }
+    await reconcileTopicConfigs(admin, TOPIC_DEFINITIONS);
     return ticks.partitions.length;
   } finally {
     await admin.disconnect();
+  }
+}
+
+const errorName = (error: unknown) => (error instanceof Error ? error.name : 'unknown');
+
+// kafkajs의 ConfigResourceTypes는 ESM 이름 가져오기로 읽히지 않아(빌드 시험에서 확인) 값(TOPIC = 2)을 직접 쓴다
+const TOPIC_RESOURCE: ConfigResourceTypes = 2;
+
+// 이미 있는 토픽의 설정을 코드 값으로 맞춘다 (plan.md 6장 H-2 · QA-20, docs/Task_ORDER_2026-12.md T-232, BENCHMARK B-108).
+// 예전에는 만들 때만 retention.ms를 정해, 예전 설정으로 만든 토픽은 코드와 값이 달라도 그대로였다.
+// kafkajs alterConfigs는 증분 방식이 아니라 보내지 않은 동적 설정을 기본값으로 되돌리므로, 다른 토픽에는 관리 설정 4개를 전부 보낸다.
+// 같은 값이면 보내지 않는다(worker·backend·db-sink가 동시에 불러도 결과가 같음). 실패해도 기동은 계속한다(오류 이름만 경고).
+// 측정 줄 [kafka-topics]: 토픽 이름·설정 이름·숫자만 남긴다(메시지 내용·접속 정보 없음)
+async function reconcileTopicConfigs(admin: Admin, definitions: readonly TopicDefinition[]) {
+  let described: Awaited<ReturnType<Admin['describeConfigs']>>;
+  try {
+    described = await admin.describeConfigs({
+      includeSynonyms: false,
+      resources: definitions.map(definition => ({
+        type: TOPIC_RESOURCE,
+        name: definition.topic,
+        configNames: [...MANAGED_TOPIC_CONFIGS],
+      })),
+    });
+  } catch (error) {
+    console.warn(`[kafka-topics] config check failed (${errorName(error)}); topics keep their current settings.`);
+    return;
+  }
+
+  const currentByTopic = new Map<string, Record<string, string>>();
+  for (const resource of described.resources) {
+    const values: Record<string, string> = {};
+    for (const entry of resource.configEntries) values[entry.configName] = entry.configValue;
+    currentByTopic.set(resource.resourceName, values);
+  }
+
+  let changedTopics = 0;
+  for (const definition of definitions) {
+    const current = currentByTopic.get(definition.topic) ?? {};
+    await logRetainedMessages(admin, definition.topic, Number(current['retention.ms']));
+    const changes = configChanges(current, definition.configEntries);
+    if (changes.length === 0) continue;
+    try {
+      await admin.alterConfigs({
+        validateOnly: false,
+        resources: [{ type: TOPIC_RESOURCE, name: definition.topic, configEntries: definition.configEntries }],
+      });
+      changedTopics += 1;
+      const summary = changes.map(entry => `${entry.name} ${current[entry.name] ?? 'unset'} -> ${entry.value}`).join(', ');
+      console.log(`[kafka-topics] ${definition.topic} updated: ${summary}`);
+    } catch (error) {
+      console.warn(`[kafka-topics] ${definition.topic} config update failed (${errorName(error)}).`);
+    }
+  }
+  console.log(`[kafka-topics] config check done: ${changedTopics} of ${definitions.length} topics updated.`);
+}
+
+// 보관 중 메시지 수와, 지금 설정된 보관 기간이 지났는데 아직 남은 메시지 수 (B-108 측정, 파티션 합계)
+async function logRetainedMessages(admin: Admin, topic: string, retentionMs: number) {
+  if (!Number.isFinite(retentionMs) || retentionMs <= 0) return;
+  try {
+    const offsets = await admin.fetchTopicOffsets(topic);
+    const atCutoff = await admin.fetchTopicOffsetsByTimestamp(topic, Date.now() - retentionMs);
+    let retained = 0;
+    let expired = 0;
+    for (const partition of offsets) {
+      retained += Math.max(0, Number(partition.high) - Number(partition.low));
+      const cutoff = atCutoff.find(entry => entry.partition === partition.partition)?.offset ?? '-1';
+      expired += expiredMessageCount({ low: partition.low, high: partition.high, atCutoff: cutoff });
+    }
+    if (retained > 0) {
+      console.log(`[kafka-topics] ${topic} retained=${retained} expired=${expired} (retention.ms=${retentionMs})`);
+    }
+  } catch (error) {
+    console.warn(`[kafka-topics] ${topic} offset check failed (${errorName(error)}).`);
   }
 }
 

@@ -204,6 +204,27 @@ test('rateIssueDetail: 경고에 건수·최대 차이·최근 등락률을 함�
   assert.equal(rateIssueDetail({ symbol: 'BRENT', n: 12, max_diff: 0.4567, rate: 1.234, implied: 0.876 }), 'BRENT:n=12,max_diff=0.46%p,rate=1.23%,implied=0.88%');
 });
 
+test('미국 일봉은 뉴욕 날짜가 거래일: 10:00 ET 뒤 시각의 봉도 그날로 (QA-46, T-239)', () => {
+  // 2026-11-27(금) 조기 폐장일: 14:00 ET = 19:00 UTC = 11/28(토) 04:00 KST. 서울 날짜로는 토요일이 됐다
+  const late = toDailyRows([bar('2026-11-27T19:00:00Z', 4.01)], Date.parse('2026-11-30T03:00:00Z'), undefined, 'us_equity');
+  assert.deepEqual(late.map(rowDay), ['2026-11-27']);
+  assert.deepEqual(toDailyRows([bar('2026-11-27T19:00:00Z', 4.01)], Date.parse('2026-11-30T03:00:00Z')).map(rowDay), ['2026-11-28']); // 대조: 시장을 주지 않으면 예전 규칙
+  // 공식 종가 보정 경로(마감 + 30분까지의 봉)도 같다
+  const close = toDailyRows([bar('2026-11-27T19:00:00Z', 4.01)], Date.parse('2026-11-27T21:31:00Z'), Date.parse('2026-11-27T21:30:00Z'), 'us_equity');
+  assert.deepEqual(close.map(rowDay), ['2026-11-27']);
+  // 보통의 개장 시각 봉(09:30 ET = 14:30 UTC)은 그대로
+  assert.deepEqual(toDailyRows([bar('2026-11-10T14:30:00Z', 100)], Date.parse('2026-11-12T00:00:00Z'), undefined, 'us_equity').map(rowDay), ['2026-11-10']);
+});
+
+test('국내·도쿄·대만·24시간 시장의 일봉 날짜는 바뀌지 않는다 (T-239)', () => {
+  const now = Date.parse('2026-10-23T03:00:00Z');
+  // 국내 봉(서울 자정 = 전날 15:00 UTC), 대만 봉(타이베이 자정 = 전날 16:00 UTC), 도쿄 봉(00:00 UTC)
+  for (const [market, iso, day] of [['krx', '2026-10-19T15:00:00Z', '2026-10-20'], ['taiwan', '2026-10-19T16:00:00Z', '2026-10-20'], ['tokyo', '2026-10-20T00:00:00Z', '2026-10-20'], ['global_24h', '2026-10-20T00:00:00Z', '2026-10-20']] as const) {
+    assert.deepEqual(toDailyRows([bar(iso, 100)], now, undefined, market).map(rowDay), [day], market);
+    assert.deepEqual(toDailyRows([bar(iso, 100)], now).map(rowDay), [day], `${market} (시장 없음)`);
+  }
+});
+
 test('같은 날짜가 두 번 오면 마지막 값을 쓰고, 날짜 순으로 정렬한다', () => {
   const rows = toDailyRows([bar('2026-10-21T00:00:00Z', 101), bar('2026-10-20T00:00:00Z', 100), bar('2026-10-21T05:00:00Z', 102)], Date.parse('2026-10-23T03:00:00Z'));
   assert.deepEqual(rows.map(row => row.close), [100, 102]);

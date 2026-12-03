@@ -47,7 +47,23 @@ export function findGap(existing: Iterable<number>, market: MarketId, resolution
   return { missing, longestRun };
 }
 
-export const needsFill = (gap: { longestRun: number }, resolution: BarResolution) => gap.longestRun >= FILL_PLANS[resolution].minGapSlots;
+// 수집 커버리지 (plan.md 6.2 H-6, T-237, BENCHMARK B-114): 시간표상 장이 열린 5분 칸 중 값이 있는 칸의 수.
+// existing에는 실시간 원본으로 만든 집계(market_5m)만 넣는다. Yahoo에서 나중에 채운 봉은 "수집한 것"이 아니라 빼고 센다.
+// 공휴일은 시간표로 알 수 없어 열린 칸으로 세므로 그날은 비율이 낮게 나온다(경고 대신 지표로만 쓰는 이유).
+export function slotCoverage(existing: Iterable<number>, market: MarketId, nowMs: number, windowMs = 24 * HOUR, marginMs = 30 * MINUTE) {
+  const step = BAR_RESOLUTION_MS['5m'];
+  const present = new Set(existing);
+  let open = 0;
+  let covered = 0;
+  for (let slot = Math.ceil((nowMs - windowMs) / step) * step; slot <= nowMs - marginMs; slot += step) {
+    if (!isOpen(market, slot)) continue;
+    open += 1;
+    if (present.has(slot)) covered += 1;
+  }
+  return { open, covered };
+}
+
+export const needsFill =(gap: { longestRun: number }, resolution: BarResolution) => gap.longestRun >= FILL_PLANS[resolution].minGapSlots;
 
 export const fillDue = (lastFetchedMs: number | undefined, nowMs: number) => lastFetchedMs === undefined || nowMs - lastFetchedMs >= FILL_REFETCH_MS;
 

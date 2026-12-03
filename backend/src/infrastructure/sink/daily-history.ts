@@ -2,7 +2,7 @@
 // 순수 함수만 둔다(테스트 대상). 받아 오기·저장은 backfill.ts의 runDailyHistoryBackfill이 한다.
 
 import { closeTimestamp, shiftDate } from '../krx/krx-index-daily.js';
-import { YAHOO_MARKET } from '../ingestion/market-hours.js';
+import { sessionDate, YAHOO_MARKET, type MarketId } from '../ingestion/market-hours.js';
 import type { YahooSymbolKey } from '../../shared/symbols.js';
 
 // ── 공식 종가 보정 (docs/Task_ORDER.md T-136, D-81) ──
@@ -41,17 +41,25 @@ export interface DailyRow {
 // 서울 기준 날짜(YYYYMMDD). 한국은 서머타임이 없어 +9시간 고정
 const seoulDay = (ms: number) => new Date(ms + 9 * 3600_000).toISOString().slice(0, 10).replace(/-/g, '');
 
+// 일봉의 거래일(YYYYMMDD): 장 시간이 정해진 시장은 그 시장의 현지 날짜, 24시간 시장은 서울 날짜 (T-239)
+export const tradeDay = (ms: number, market?: MarketId) =>
+  (market === undefined ? null : sessionDate(market, ms))?.replace(/-/g, '') ?? seoulDay(ms);
+
 // - 기준 시각은 KRX 일별 값과 같은 규칙(그 거래일 15:30 KST)으로 맞춘다. 두 소스의 일별 값이 한 테이블에 같은 기준으로 쌓인다.
 // - 시작한 지 24시간이 지나지 않은 봉은 아직 끝나지 않았을 수 있어(장중 값) 넣지 않는다. 시장마다 장 시간이 달라
 //   "서울 기준 오늘"로 거르면 미국 장의 진행 중인 봉이 들어간다. 빠진 날은 실시간 집계가 만들거나 이음매 확인 때 다시 받는다.
 // - 같은 날짜가 두 번 오면 마지막 값을 쓴다.
 // - finishedBeforeMs를 주면(T-145, 장 시간이 정해진 시장) 24시간 대신 이 시각보다 앞선 봉을 끝난 봉으로 본다.
 //   진행 중인 봉의 시각은 마지막 거래 시각이라, 지난 장의 마감 + 여유 시간보다 늦다.
-export function toDailyRows(bars: DailyBar[], nowMs: number, finishedBeforeMs?: number): DailyRow[] {
+// - 거래일은 그 시장의 현지 날짜로 정한다(plan.md QA-46, docs/Task_ORDER_2026-12.md T-239, BENCHMARK B-109).
+//   서울 날짜로 정하면 10:00 ET(서울 자정) 뒤 시각의 미국 봉이 다음 날로 붙는다:
+//   2026-11-27(금, 조기 폐장일) 금리 4종 봉이 11/28(토)로 저장되고 11/27은 빈 날로 남았다.
+//   국내·도쿄·대만은 현지 날짜 = 서울 날짜라 바뀌지 않고, 24시간 시장(market 없음 또는 global_24h)은 지금처럼 서울 날짜를 쓴다
+export function toDailyRows(bars: DailyBar[], nowMs: number, finishedBeforeMs?: number, market?: MarketId): DailyRow[] {
   const byDay = new Map<string, DailyRow>();
   for (const bar of bars) {
     if (finishedBeforeMs !== undefined ? bar.time.getTime() >= finishedBeforeMs : bar.time.getTime() > nowMs - 86_400_000) continue;
-    const day = seoulDay(bar.time.getTime());
+    const day = tradeDay(bar.time.getTime(), market);
     byDay.set(day, { time: closeTimestamp(day), close: bar.price, changeRate: bar.changeRate, changePrice: bar.changePrice });
   }
   return [...byDay.values()].sort((a, b) => a.time - b.time);

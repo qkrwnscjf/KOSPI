@@ -8,7 +8,7 @@
   "version": 3,
   "editable": false,
   "refresh": "10s",
-  "time": { "from": "now-30m", "to": "now" },
+  "time": { "from": "now-24h", "to": "now" },
   "panels": [
     {
       "id": 1,
