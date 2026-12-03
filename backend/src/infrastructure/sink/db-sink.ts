@@ -1,6 +1,6 @@
 import { kafka, TOPICS, ensureTopics, sendToDlq, probeBroker } from '../kafka.js';
 import { registerHealthCheck, trackConsumer, trackProducer } from '../health.js';
-import { dbErrorCode, dbMaintenancePool, dbPool, describeDbRole, waitForSchema, withDbClient } from '../db.js';
+import { DAILY_TABLE_CHUNK_DAYS, dbErrorCode, dbMaintenancePool, dbPool, describeDbRole, waitForSchema, withDbClient } from '../db.js';
 import type { PoolClient } from 'pg';
 import { Counter, Gauge, Latency, metricsConfig, startMetricsLog, startMetricsServer } from '../metrics.js';
 import { parseTick } from '../../shared/tick-validation.js';
@@ -739,6 +739,28 @@ async function logTelemetryLevel() {
     console.warn(`DB telemetry level check failed: ${error instanceof Error ? error.message : String(error)}`);
   }
   await logWorkerSettings();
+  await logChunkIntervals();
+}
+
+// 일별 표 청크 간격 (T-253, B-117): 새 간격과, 옛 간격으로 만든 청크가 끝나는 날(그 뒤 1년이 지나면 보관 정책이 지움).
+// 표 이름 · 간격 · 개수 · 날짜만 남긴다
+async function logChunkIntervals() {
+  try {
+    const { rows } = await dbMaintenancePool.query<{ table_name: string; interval: string; chunks: string; old_until: string | null }>(
+      `SELECT d.hypertable_name::text AS table_name, d.time_interval::text AS interval,
+              (SELECT count(*) FROM timescaledb_information.chunks c WHERE c.hypertable_name = d.hypertable_name)::text AS chunks,
+              (SELECT to_char(max(c.range_end) AT TIME ZONE 'UTC', 'YYYY-MM-DD') FROM timescaledb_information.chunks c
+                WHERE c.hypertable_name = d.hypertable_name AND c.range_end - c.range_start > d.time_interval) AS old_until
+       FROM timescaledb_information.dimensions d
+       WHERE d.hypertable_name = ANY($1::text[]) ORDER BY 1`,
+      [Object.keys(DAILY_TABLE_CHUNK_DAYS)]
+    );
+    for (const row of rows) {
+      console.log(`[db-chunks] ${safeLogText(row.table_name, 40)} interval=${safeLogText(row.interval, 20)} chunks=${safeLogText(row.chunks, 6)} old_chunks_until=${safeLogText(row.old_until ?? 'none', 10)}`);
+    }
+  } catch (error) {
+    console.warn(`[db-chunks] check failed (${dbErrorCode(error)})`);
+  }
 }
 
 // DB 백그라운드 작업 설정 (plan.md QA-26 / P3-4, T-213, BENCHMARK B-98): 기동 때 밀린 작업이 한꺼번에 돌며

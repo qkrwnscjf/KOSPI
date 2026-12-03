@@ -169,6 +169,10 @@ export interface Migration {
   cleanup?: boolean;
 }
 
+// 일별 표 청크 간격 (T-253, D-111). 새 청크에만 적용된다(기존 청크는 보관 정책이 지울 때까지 그대로).
+// 품질 검사 보관 한계(data-quality.ts RETENTION_LIMITS, 1년 + 31일)가 이 값과 맞는지는 시험(aggregate-retention.test.ts)이 확인한다
+export const DAILY_TABLE_CHUNK_DAYS = { market_breadth: 30, market_flows: 30, index_daily_krx: 30, index_daily_yahoo: 30 } as const;
+
 const MIGRATIONS: Migration[] = [
   {
     version: 1,
@@ -676,6 +680,16 @@ const MIGRATIONS: Migration[] = [
     name: 'T-252 DB roles kospi_reader / kospi_writer (least privilege for REST and the DB sink)',
     // 필수: 서비스가 DB_ROLE로 이 역할을 쓰면 역할이 있어야 연결된다. 데이터는 바꾸지 않고 역할·권한만 만든다(되돌리기: plan.md 6.6.6)
     statements: roleGrantStatements(),
+  },
+  {
+    version: 20,
+    name: 'T-253 daily tables chunk interval 30 days (market_breadth, market_flows, index_daily_krx, index_daily_yahoo)',
+    // 정리용: 뒤 마이그레이션의 전제가 아니고 같은 값을 다시 넣어도 결과가 같다. 실패해도 기동은 계속하고 다음 기동에 다시 시도한다.
+    // 새 청크부터 적용된다. 데이터를 옮기거나 지우지 않는다(D-111). 보관 기간(1년)은 그대로
+    cleanup: true,
+    statements: Object.entries(DAILY_TABLE_CHUNK_DAYS).map(
+      ([table, days]) => `SELECT set_chunk_time_interval('${table}', INTERVAL '${days} days')`
+    ),
   },
 ];
 

@@ -50,6 +50,13 @@ test('① 빈 DB에 마이그레이션 전부 적용, 다시 실행하면 새로
                        'market_bars_fill','market_flows','disclosures','market_breadth','ingestion_runs','dq_results']) AS name`
   );
   assert.deepEqual(objects.filter(row => !row.found).map(row => row.name), []);
+  // T-253: 정리용 20이 적용되어 일별 표 4개의 청크 간격이 30일
+  assert.ok(first.includes(20), '빈 DB에서 정리용 20도 성공');
+  const { rows: dims } = await pool.query<{ name: string; days: number }>(
+    `SELECT hypertable_name::text AS name, extract(day FROM time_interval)::int AS days FROM timescaledb_information.dimensions
+     WHERE hypertable_name IN ('market_breadth','market_flows','index_daily_krx','index_daily_yahoo') ORDER BY 1`
+  );
+  assert.deepEqual(dims.map(row => [row.name, row.days]), [['index_daily_krx', 30], ['index_daily_yahoo', 30], ['market_breadth', 30], ['market_flows', 30]]);
 
   await db.initDB();
   assert.deepEqual(await versions(), first, '두 번째 실행에서 바뀐 기록 없음');

@@ -79,25 +79,35 @@ export function evalMissingDays(expected: readonly string[], present: ReadonlyMa
 }
 
 // 표마다 (보관 기간 + 청크 간격 + 여유). 보관 정책은 청크 전체가 기간을 넘겨야 지우므로 청크 간격만큼 더 남을 수 있다.
-export const RETENTION_LIMITS: Record<string, { column: string; limitMs: number }> = {
+// retentionMs가 있는 표(T-253, 청크 30일)는 DB에 남은 가장 긴 청크로 한계를 다시 잡는다: 옛 90 · 365일 청크가 지워질 때까지는 한계가 넓고,
+// 그 뒤 저절로 1년 + 31일로 좁혀진다(날짜를 코드에 넣지 않음)
+export const RETENTION_LIMITS: Record<string, { column: string; limitMs: number; retentionMs?: number }> = {
   market_ticks: { column: 'time', limitMs: 6 * HOUR },
   // 5분 7일 · 1시간 30일 보관 (마이그레이션 18, H-5 T-236) + 청크 간격 7일 · 30일 + 여유 1일
   market_5m: { column: 'bucket', limitMs: 15 * DAY },
   market_1h: { column: 'bucket', limitMs: 61 * DAY },
   market_1d: { column: 'bucket', limitMs: YEAR + 31 * DAY },
-  index_daily_krx: { column: 'time', limitMs: YEAR + 91 * DAY },
-  index_daily_yahoo: { column: 'time', limitMs: YEAR + 91 * DAY },
+  index_daily_krx: { column: 'time', limitMs: YEAR + 31 * DAY, retentionMs: YEAR },
+  index_daily_yahoo: { column: 'time', limitMs: YEAR + 31 * DAY, retentionMs: YEAR },
   disclosures: { column: 'rcept_date', limitMs: YEAR + 31 * DAY },
-  market_breadth: { column: 'time', limitMs: YEAR + 366 * DAY },
+  market_breadth: { column: 'time', limitMs: YEAR + 31 * DAY, retentionMs: YEAR },
   stock_rankings: { column: 'time', limitMs: YEAR + 31 * DAY },
-  market_flows: { column: 'time', limitMs: YEAR + 366 * DAY },
+  market_flows: { column: 'time', limitMs: YEAR + 31 * DAY, retentionMs: YEAR },
   market_bars_fill: { column: 'time', limitMs: 10 * DAY },
   ingestion_runs: { column: 'started_at', limitMs: 38 * DAY },
   dq_results: { column: 'checked_at', limitMs: 38 * DAY },
 };
 
-export const evalRetention = (ages: readonly { name: string; age_ms: number | null }[]) =>
-  ages.filter(row => row.age_ms !== null && row.age_ms > (RETENTION_LIMITS[row.name]?.limitMs ?? Infinity)).map(row => row.name);
+// chunkMs: 그 표에 남은 가장 긴 청크 길이(없으면 null). 한계 = max(기본 한계, 보관 + 가장 긴 청크 + 여유 1일)
+export const retentionLimitMs = (name: string, chunkMs: number | null | undefined) => {
+  const limit = RETENTION_LIMITS[name];
+  if (!limit) return Infinity;
+  if (limit.retentionMs === undefined || chunkMs === null || chunkMs === undefined) return limit.limitMs;
+  return Math.max(limit.limitMs, limit.retentionMs + chunkMs + DAY);
+};
+
+export const evalRetention = (ages: readonly { name: string; age_ms: number | null; chunk_ms?: number | null }[]) =>
+  ages.filter(row => row.age_ms !== null && row.age_ms > retentionLimitMs(row.name, row.chunk_ms)).map(row => row.name);
 
 // 보관 한계를 넘은 표를 바로 경고하지 않고, 처음 본 뒤 보관 작업이 한 번 더 돌았는데도 남아 있을 때만 경고한다 (plan.md QA-24 / P3-3, T-184).
 // 원인(T-174): 스택이 꺼진 동안 마감한 시장의 마지막 tick(몇 시간 전 시각)이 기동 직후 늦게 저장되어 직전 보관 실행에서 지워지지 않고,
@@ -440,7 +450,13 @@ async function dbChecks(query: QueryFn, nowMs: number, options: CheckOptions): P
   // 보관 정책이 실제로 지우고 있는지 (표 이름·칼럼은 코드의 고정 표에서만 온다)
   const ages = await query(
     Object.entries(RETENTION_LIMITS)
-      .map(([name, { column }]) => `SELECT '${name}' AS name, (extract(epoch FROM now() - min(${column})) * 1000)::float8 AS age_ms FROM ${name}`)
+      .map(([name, { column, retentionMs }]) => {
+        // 청크 간격을 바꾼 표(T-253)는 남은 가장 긴 청크 길이도 읽는다
+        const chunk = retentionMs === undefined
+          ? 'NULL::float8'
+          : `(SELECT (extract(epoch FROM max(c.range_end - c.range_start)) * 1000)::float8 FROM timescaledb_information.chunks c WHERE c.hypertable_name = '${name}')`;
+        return `SELECT '${name}' AS name, (extract(epoch FROM now() - min(${column})) * 1000)::float8 AS age_ms, ${chunk} AS chunk_ms FROM ${name}`;
+      })
       .join(' UNION ALL ')
   );
   const jobs = await query(
