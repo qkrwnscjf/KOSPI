@@ -1,0 +1,17 @@
+# 클러스터 안 모니터링 (plan.md 6.3 C-4, T-255, D-114). 아직 overlays/local에 넣지 않는다:
+# B-118(플랫폼 가동) 판정 → CI 통과 뒤 overlays/local의 resources에 이 폴더를 더해 켠다.
+# compose와 같은 이미지 · 같은 설정 파일(monitoring/)을 쓰고, 화면은 port-forward(127.0.0.1)로만 연다.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: kospi
+labels:
+  - pairs:
+      app.kubernetes.io/part-of: kospi
+    includeSelectors: false
+resources:
+  - ../../../monitoring
+  - metrics-services.yaml
+  - networkpolicy.yaml
+  - prometheus.yaml
+  - kafka-exporter.yaml
+  - grafana.yaml

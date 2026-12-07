@@ -1,0 +1,122 @@
+# Kafka KRaft 브로커 1대 (D-104, T-89). compose와 같은 설정에서 호스트용 리스너만 뺐다(클러스터 밖에 열지 않음).
+# Service는 headless: ① 브로커가 알리는 주소(kafka-0.kafka)가 pod IP로 바로 풀리고
+# ② headless Service는 KAFKA_PORT 같은 서비스 링크 환경변수를 만들지 않는다. cp-kafka는 KAFKA_* 환경변수를 설정 파일로 바꾸므로
+#    `KAFKA_PORT=tcp://…`가 들어가면 브로커가 깨진다(git 이력의 고장). 모든 pod의 enableServiceLinks: false와 이중 방어
+apiVersion: v1
+kind: Service
+metadata:
+  name: kafka
+spec:
+  clusterIP: None
+  publishNotReadyAddresses: true
+  selector:
+    app: kafka
+  ports:
+    - name: client
+      port: 9092
+      targetPort: client
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: kafka
+spec:
+  serviceName: kafka
+  replicas: 1
+  selector:
+    matchLabels:
+      app: kafka
+  template:
+    metadata:
+      labels:
+        app: kafka
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 60
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000      # cp 이미지의 appuser
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: kafka
+          image: confluentinc/cp-kafka:7.5.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: client
+              containerPort: 9092
+          env:
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: "broker,controller"
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: "1@localhost:29093"
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: "CONTROLLER"
+            # 비밀값 아님(저장소 식별자, compose와 같은 값). PVC와 함께 유지
+            - name: CLUSTER_ID
+              value: "MkU3OEVBNTcwNTJENDM2Qk"
+            - name: KAFKA_LISTENERS
+              value: "PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:29093"
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: "PLAINTEXT://kafka-0.kafka:9092"
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: "PLAINTEXT:PLAINTEXT,CONTROLLER:PLAINTEXT"
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: "PLAINTEXT"
+            # 하위 디렉터리: 볼륨의 lost+found 등을 로그 디렉터리로 오인하지 않게
+            - name: KAFKA_LOG_DIRS
+              value: "/var/lib/kafka/data/kraft"
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            # 경량 운영 (D-114): 힙 기본 1GB → 최대 512MB. 토픽 18개 · 하루 수천 건 규모라 충분하다고 추정(B-118에서 실측)
+            - name: KAFKA_HEAP_OPTS
+              value: "-Xms256m -Xmx512m"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 512Mi
+            limits:
+              memory: 1Gi
+          startupProbe:
+            tcpSocket:
+              port: client
+            periodSeconds: 5
+            failureThreshold: 36
+          # 경량: compose처럼 JVM을 하나 더 띄우는 exec 점검(kafka-broker-api-versions) 대신 포트 응답만 본다.
+          # 브로커 오류는 앱 쪽 상태 점검(kafka_producer · kafka_consumer)이 잡는다
+          readinessProbe:
+            tcpSocket:
+              port: client
+            periodSeconds: 10
+            failureThreshold: 3
+          livenessProbe:
+            tcpSocket:
+              port: client
+            periodSeconds: 20
+            failureThreshold: 6
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 5Gi   # 토픽 보관 상한 합계 약 3.6GiB(H-2 추정). local-path는 크기를 강제하지 않음

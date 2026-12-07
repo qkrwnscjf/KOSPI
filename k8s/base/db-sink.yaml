@@ -1,0 +1,95 @@
+# DB 적재 컨슈머 1개 (Recreate). 스키마는 backend가 만들고 db-sink는 waitForSchema로 기다린다(T-191)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: db-sink
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: db-sink
+  template:
+    metadata:
+      labels:
+        app: db-sink
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: db-sink
+          image: kospi-backend:set-by-overlay
+          imagePullPolicy: IfNotPresent
+          command: ["node", "dist/infrastructure/sink/db-sink.js"]
+          ports:
+            - name: metrics
+              containerPort: 9464
+          env:
+            - name: KAFKAJS_NO_PARTITIONER_WARNING
+              value: "1"
+            - name: DB_HOST
+              value: "timescaledb"
+            - name: DB_PORT
+              value: "5432"
+            - name: DB_USER
+              value: "postgres"
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kospi-db
+                  key: password
+            - name: DB_NAME
+              value: "kospi"
+            # 적재 연결은 쓰기 역할, 관리 작업은 관리 연결 (T-252, B-116)
+            - name: DB_ROLE
+              value: "kospi_writer"
+            - name: KAFKA_BROKERS
+              value: "kafka:9092"
+          # 빈 DB 첫 기동의 과거 채우기(1년 일봉 등)가 몰리므로 Node 서비스 중 가장 넉넉히(compose와 같음)
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          # waitForSchema(최대 5분) + ensureTopics 뒤에 메트릭 서버가 뜬다
+          startupProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 72
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

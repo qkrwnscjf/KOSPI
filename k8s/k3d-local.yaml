@@ -1,0 +1,31 @@
+# 로컬 k3d 클러스터 설정 (docs/Task_ORDER T-254, plan.md 6.3 C-1, D-114)
+# k3s 버전은 아직 고정하지 않음: 첫 생성 때 `k3d version`으로 본 버전을 image: rancher/k3s:<버전>으로 고정할 예정(QA 지적 3)
+# 생성: k3d cluster create --config k8s/k3d-local.yaml
+# - 호스트에 여는 포트는 API 서버 127.0.0.1:6550 하나 (D-61: 같은 LAN의 다른 기기는 접속 불가)
+# - 로드밸런서 컨테이너·Traefik·servicelb 끔: NodePort/LoadBalancer/Ingress로 바깥에 열 길을 만들지 않는다. 화면은 port-forward(127.0.0.1)만
+# - 경량: 서버 노드 1개, 에이전트 0개. metrics-server는 자원 측정(kubectl top)에 쓰므로 둔다
+# - kubeconfig는 기본 파일에 추가하되 현재 컨텍스트는 바꾸지 않는다(다른 클러스터에 실수로 적용하지 않게, 명령마다 --context k3d-kospi)
+apiVersion: k3d.io/v1alpha5
+kind: Simple
+metadata:
+  name: kospi
+servers: 1
+agents: 0
+kubeAPI:
+  hostIP: "127.0.0.1"
+  hostPort: "6550"
+options:
+  k3d:
+    wait: true
+    disableLoadbalancer: true
+  k3s:
+    extraArgs:
+      - arg: --disable=traefik
+        nodeFilters:
+          - server:*
+      - arg: --disable=servicelb
+        nodeFilters:
+          - server:*
+  kubeconfig:
+    updateDefaultKubeconfig: true
+    switchCurrentContext: false

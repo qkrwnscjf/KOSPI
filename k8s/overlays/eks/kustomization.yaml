@@ -1,0 +1,6 @@
+# C-5에서 채운다(GHCR 이미지, gp3 StorageClass, Kafka SASL, 허용 출처 제한, 외부 Secret).
+# 실제 EKS 배포는 하지 않는다(과금, D-61 · D-100). 지금은 base를 그대로 가리킨다
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base

@@ -1,0 +1,85 @@
+# DART 공시 수집기 1개. 키 Secret이 없으면 대기(외부 호출 0, healthy)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: disclosure-collector
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: disclosure-collector
+  template:
+    metadata:
+      labels:
+        app: disclosure-collector
+    spec:
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: disclosure-collector
+          image: kospi-backend:set-by-overlay
+          imagePullPolicy: IfNotPresent
+          command: ["node", "dist/infrastructure/disclosures/disclosure-collector.js"]
+          ports:
+            - name: metrics
+              containerPort: 9464
+          env:
+            - name: KAFKAJS_NO_PARTITIONER_WARNING
+              value: "1"
+            - name: KAFKA_BROKERS
+              value: "kafka:9092"
+            - name: DART_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: kospi-api-keys
+                  key: DART_API_KEY
+                  optional: true
+            - name: BACKEND_URL
+              value: "http://backend:3001"
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          startupProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 5
+            failureThreshold: 24
+          livenessProbe:
+            httpGet:
+              path: /metrics
+              port: metrics
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: metrics
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi

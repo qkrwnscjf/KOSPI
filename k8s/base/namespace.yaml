@@ -1,0 +1,9 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: kospi
+  labels:
+    # baseline 강제(특권·호스트 경로 금지), restricted는 경고만(nginx root 예외가 경고로 보임, SEC-006)
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+    pod-security.kubernetes.io/audit: restricted

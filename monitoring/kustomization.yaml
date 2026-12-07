@@ -1,0 +1,24 @@
+# 로컬 k8s 모니터링(C-4, T-255)용 ConfigMap 생성. compose가 쓰는 설정 파일을 그대로 쓴다(두 벌로 두지 않음).
+# kustomize는 자기 폴더 밖 파일을 읽지 못하므로 이 폴더에 둔다. 사용처: k8s/base/monitoring/kustomization.yaml
+# 이름 뒤 해시를 붙이지 않는다(상위 폴더의 Deployment가 고정 이름으로 참조). 설정을 바꾸면 해당 pod를 rollout restart
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+generatorOptions:
+  disableNameSuffixHash: true
+configMapGenerator:
+  - name: prometheus-config
+    files:
+      - prometheus.yml
+  - name: grafana-datasources
+    files:
+      - grafana/provisioning/datasources/prometheus.yml
+  - name: grafana-dashboard-providers
+    files:
+      - grafana/provisioning/dashboards/kospi.yml
+  - name: grafana-alerting
+    files:
+      - grafana/provisioning/alerting/kospi-alerts.yml
+      - grafana/provisioning/alerting/kospi-slack.yml
+  - name: grafana-dashboards
+    files:
+      - grafana/dashboards/kospi-pipeline.json

@@ -54,6 +54,17 @@ jobs:
       working-directory: ./frontend
       run: npm run lint
 
+    # k8s 매니페스트 렌더 검사 (plan.md 6.3 C-1 · C-4, T-254 · T-255). 러너에 기본으로 있는 kubectl의 내장 kustomize만 쓴다(새 설치 없음, 클러스터 접속 없음).
+    # 렌더가 실패하거나, 밖으로 여는 Service 종류 · Ingress · latest 태그가 하나라도 나오면 실패한다
+    - name: Render k8s Manifests
+      run: |
+        for dir in k8s/overlays/local k8s/base/monitoring; do
+          kubectl kustomize "$dir" > "/tmp/render-${dir//\//-}.yaml"
+          if grep -nE "type: (NodePort|LoadBalancer)|kind: Ingress|:latest" "/tmp/render-${dir//\//-}.yaml"; then
+            echo "exposed Service, Ingress or latest tag in $dir"; exit 1
+          fi
+        done
+
     - name: Docker Compose Build Test
       run: docker compose build
 

@@ -1,0 +1,40 @@
+# 로컬 k3d 오버레이 (T-254). 적용: kubectl --context k3d-kospi apply -k k8s/overlays/local
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../../base
+  - ../../base/monitoring   # C-4, T-255: 클러스터 안 Prometheus · kafka-exporter · Grafana
+# 태그 = 이미지를 빌드한 소스 커밋(latest 쓰지 않음). 앱 이미지는 k3d image import로만 넣는다
+images:
+  - name: kospi-backend
+    newTag: "b9e2a6c"
+  - name: kospi-frontend
+    newTag: "b9e2a6c"
+  # 인프라 이미지 = k8s/images/<이름>의 FROM 한 줄 로컬 빌드(D-118). 내용은 원본과 같고 한 플랫폼으로만 저장해 k3d image import가 된다
+  - name: confluentinc/cp-kafka
+    newName: kospi-infra-kafka
+  - name: timescale/timescaledb
+    newName: kospi-infra-timescaledb
+  - name: redis
+    newName: kospi-infra-redis
+  - name: prom/prometheus
+    newName: kospi-infra-prometheus
+  - name: danielqsj/kafka-exporter
+    newName: kospi-infra-kafka-exporter
+  - name: grafana/grafana
+    newName: kospi-infra-grafana
+# 앱 이미지를 레지스트리에서 받으러 가지 않는다: 가져오기를 빠뜨리면 ErrImageNeverPull로 멈춘다
+# 인프라 이미지(StatefulSet: kafka · timescaledb · redis)도 같다: 가져오기를 빠뜨려도 Docker Hub에서 조용히 받지 않게
+patches:
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: StatefulSet
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never

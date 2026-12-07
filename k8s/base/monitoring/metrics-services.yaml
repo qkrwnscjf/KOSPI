@@ -1,0 +1,67 @@
+# Prometheus가 compose와 같은 대상 이름(monitoring/prometheus.yml: worker:9464 …)으로 앱 지표를 읽도록 하는 내부 Service.
+# ClusterIP라 클러스터 밖에서는 닿지 않고, NetworkPolicy가 9464 접속을 prometheus pod에만 연다.
+# backend는 base/backend.yaml의 backend Service에 metrics(9464) 포트가 이미 있어 여기 두지 않는다
+apiVersion: v1
+kind: Service
+metadata:
+  name: worker
+spec:
+  type: ClusterIP
+  selector:
+    app: worker
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db-sink
+spec:
+  type: ClusterIP
+  selector:
+    app: db-sink
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: krx-collector
+spec:
+  type: ClusterIP
+  selector:
+    app: krx-collector
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: disclosure-collector
+spec:
+  type: ClusterIP
+  selector:
+    app: disclosure-collector
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: market-stats-collector
+spec:
+  type: ClusterIP
+  selector:
+    app: market-stats-collector
+  ports:
+    - name: metrics
+      port: 9464
+      targetPort: 9464
