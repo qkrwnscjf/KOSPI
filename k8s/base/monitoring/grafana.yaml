@@ -82,13 +82,13 @@ spec:
                 secretKeyRef:
                   name: kospi-grafana
                   key: SLACK_WEBHOOK_URL
-          # 경량 (D-114): compose 768MB → 384MiB(추정, B-119에서 실측). B-120 CD 시험으로 512Mi(첫 기동 실측 308 ~ 323Mi로 여유가 작았음)
+          # 경량 (D-114): compose 768MB → 384MiB(추정, B-119에서 실측)
           resources:
             requests:
               cpu: 50m
               memory: 96Mi
             limits:
-              memory: 512Mi
+              memory: 384Mi
           readinessProbe:
             httpGet:
               path: /api/health
