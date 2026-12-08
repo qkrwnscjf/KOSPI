@@ -70,3 +70,6 @@ docs/
 .antigravitycli
 .claude/
 CLAUDE.md
+k8s/README.md
+# ArgoCD Application의 실제 저장소 주소(사용자 계정 이름 포함)는 사용자 PC에만 둔다. 저장소에는 자리표시자 파일(application.example.yaml)만
+k8s/argocd/application.yaml

@@ -1,0 +1,89 @@
+# ArgoCD 네트워크 (C-3, T-256, D-119, SEC-016). kospi와 같은 방식: 기본 전부 차단 후 필요한 것만 연다.
+# - argocd 안의 구성 요소끼리(서버 · 저장소 서버 · 컨트롤러 · redis)는 서로 통신
+# - 클러스터 API(쿠버네티스)는 컨트롤러 · 서버만: 서비스 주소 10.43.0.1:443(k3s 기본) 또는 변환된 노드 주소의 6443
+# - 인터넷 HTTPS(443)는 저장소 서버(repo-server) 하나만: GitHub에서 매니페스트를 읽는다(D-101 U-3 허용). 사설 대역은 제외
+# - 들어오는 연결은 argocd 안에서만. 화면은 사용자가 port-forward(127.0.0.1)로만 연다
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-all
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-same-namespace
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress", "Egress"]
+  ingress:
+    - from:
+        - podSelector: {}
+  egress:
+    - to:
+        - podSelector: {}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-dns-egress
+spec:
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-kube-api-egress
+spec:
+  # 컨트롤러 · 서버 · ApplicationSet · 알림 컨트롤러와 redis 비밀번호 초기화 컨테이너가 API를 쓴다. 대상은 API 주소와 노드(사설 대역) 6443뿐
+  podSelector: {}
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 10.43.0.1/32
+      ports:
+        - protocol: TCP
+          port: 443
+    - to:
+        - ipBlock:
+            cidr: 172.16.0.0/12
+        - ipBlock:
+            cidr: 10.0.0.0/8
+      ports:
+        - protocol: TCP
+          port: 6443
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: repo-server-github-https
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: argocd-repo-server
+  policyTypes: ["Egress"]
+  egress:
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10"]
+      ports:
+        - protocol: TCP
+          port: 443

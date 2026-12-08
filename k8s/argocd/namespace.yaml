@@ -1,0 +1,8 @@
+# ArgoCD 전용 네임스페이스 (C-3, T-256, D-119). kospi와 같은 PSA 단계: baseline 강제, restricted는 경고만
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: argocd
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted

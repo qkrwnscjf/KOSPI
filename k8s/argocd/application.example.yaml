@@ -1,0 +1,27 @@
+# ArgoCD Application 자리표시자 (C-3, T-256, D-119). 이 파일은 적용하지 않는다.
+# 사용자가 복사해 저장소 주소를 넣고 적용한다(계정 이름이 들어가므로 실제 파일은 .gitignore):
+#   cp k8s/argocd/application.example.yaml k8s/argocd/application.yaml   # 그다음 repoURL을 고친다
+#   kubectl --context k3d-kospi apply -f k8s/argocd/application.yaml
+# 동작: GitHub main의 k8s/overlays/local을 3분마다 확인해 다르면 자동 적용(automated), 손으로 바꾼 것은 되돌림(selfHeal).
+# prune은 끈다: Git에서 빠진 리소스를 지우지 않는다. 특히 Namespace kospi가 지워지면 Secret · DB · Kafka 데이터가 모두 사라진다(k8s README §12).
+# 사용자가 만든 Secret은 Git에 없으므로 ArgoCD가 관리하지 않는다. 이미지는 지금처럼 로컬 빌드 · k3d image import(imagePullPolicy: Never)
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: kospi
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/OWNER/REPO.git
+    targetRevision: main
+    path: k8s/overlays/local
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: kospi
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true
+    syncOptions:
+      - CreateNamespace=false

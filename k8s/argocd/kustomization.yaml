@@ -1,0 +1,37 @@
+# 클러스터 안 ArgoCD (C-3, T-256, D-119). 적용: kubectl --context k3d-kospi apply --server-side --force-conflicts -k k8s/argocd
+# (CRD가 커서 일반 apply는 주석 크기 제한에 걸린다 → server-side)
+# install.yaml = ArgoCD 공식 설치 매니페스트를 버전 고정으로 받아 둔 파일(사용자가 받음, 수정하지 않음). 버전은 아래 Dockerfile 태그와 같다
+# 이미지는 kospi와 같은 방식(D-118): FROM 전용 빌드로 이 PC 플랫폼 하나로 다시 저장 → k3d image import, 클러스터는 받지 않음(Never)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: argocd
+resources:
+  - namespace.yaml
+  - install.yaml
+  - networkpolicy.yaml
+images:
+  - name: quay.io/argoproj/argocd
+    newName: kospi-infra-argocd
+  - name: public.ecr.aws/docker/library/redis
+    newName: kospi-infra-argocd-redis
+patches:
+  # SSO를 쓰지 않으므로 dex는 띄우지 않는다(이미지 · 외부 출처 하나 줄임). 로그인은 admin 하나, 화면은 사용자만
+  - target:
+      kind: Deployment
+      name: argocd-dex-server
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  - target:
+      kind: StatefulSet
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
