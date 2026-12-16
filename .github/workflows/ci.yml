@@ -58,7 +58,7 @@ jobs:
     # 렌더가 실패하거나, 밖으로 여는 Service 종류 · Ingress · latest 태그가 하나라도 나오면 실패한다
     - name: Render k8s Manifests
       run: |
-        for dir in k8s/overlays/local k8s/base/monitoring; do
+        for dir in k8s/overlays/local k8s/overlays/ghcr k8s/base/monitoring; do
           kubectl kustomize "$dir" > "/tmp/render-${dir//\//-}.yaml"
           if grep -nE "type: (NodePort|LoadBalancer)|kind: Ingress|:latest" "/tmp/render-${dir//\//-}.yaml"; then
             echo "exposed Service, Ingress or latest tag in $dir"; exit 1
@@ -72,3 +72,130 @@ jobs:
     # 평소에는 뜨지 않는 서비스(profiles: test)라 이름을 지정해 실행하고, 시험 컨테이너의 종료 코드가 이 단계의 결과가 된다
     - name: Integration Tests
       run: docker compose run --rm integration-test
+
+  # ── C-2 (plan.md 6.3, T-257, D-120): main에 push된 시험 통과 코드만 GHCR에 이미지로 올리고, ArgoCD가 읽는 overlay의 태그를 갱신한다 ──
+  # 태그 = backend/ · frontend/를 마지막으로 바꾼 커밋(7자리). 같은 코드면 같은 태그라 다시 빌드하지 않는다(k8s만 바뀐 push는 빌드 없음)
+  # 플랫폼 2개를 각자의 러너에서 바로 빌드한다(amd64 = 일반 러너, arm64 = 이 PC와 같은 Apple Silicon k3d 노드용). QEMU · 외부 액션 없음
+  # 권한은 job마다 필요한 것만: 이미지 올리기만 packages: write, overlay 커밋만 contents: write (SEC-007)
+  publish-images:
+    needs: build-and-test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+
+    - name: Build and push images
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        ARCH: ${{ matrix.arch }}
+      run: |
+        set -euo pipefail
+        TAG=$(git log -1 --abbrev=7 --format=%h "$GITHUB_SHA" -- backend frontend)
+        OWNER=${GITHUB_REPOSITORY_OWNER,,}
+        echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        for app in backend frontend; do
+          image="ghcr.io/$OWNER/kospi-$app"
+          if docker manifest inspect "$image:$TAG" > /dev/null 2>&1; then
+            echo "kospi-$app:$TAG already published, skip"; continue
+          fi
+          # 이미지 빌드 안에서 시험 · lint가 다시 돈다(Dockerfile). 소스 저장소 라벨로 GHCR 패키지가 이 저장소에 연결된다
+          docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+            -t "$image:$TAG-$ARCH" "$app"
+          docker push "$image:$TAG-$ARCH"
+        done
+        docker logout ghcr.io
+
+  publish-manifest:
+    needs: publish-images
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+
+    # 두 플랫폼 이미지를 태그 하나로 묶는다. 노드는 자기 플랫폼에 맞는 쪽만 받는다
+    - name: Create multi-platform tags
+      env:
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        set -euo pipefail
+        TAG=$(git log -1 --abbrev=7 --format=%h "$GITHUB_SHA" -- backend frontend)
+        OWNER=${GITHUB_REPOSITORY_OWNER,,}
+        echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        for app in backend frontend; do
+          image="ghcr.io/$OWNER/kospi-$app"
+          if docker manifest inspect "$image:$TAG" > /dev/null 2>&1; then
+            echo "kospi-$app:$TAG already published, skip"; continue
+          fi
+          docker buildx imagetools create -t "$image:$TAG" "$image:$TAG-amd64" "$image:$TAG-arm64"
+        done
+        docker logout ghcr.io
+
+  # ArgoCD가 읽는 k8s/overlays/ghcr/image의 이미지 이름 · 태그를 갱신해 main에 커밋한다.
+  # GITHUB_TOKEN으로 만든 커밋은 워크플로를 다시 실행하지 않으므로 반복되지 않는다. 내용이 같으면 커밋하지 않는다
+  update-overlay:
+    needs: publish-manifest
+    runs-on: ubuntu-24.04
+    concurrency: update-overlay
+    permissions:
+      contents: write
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v3
+      with:
+        fetch-depth: 0
+        ref: main
+
+    # 태그는 이 실행의 커밋(GITHUB_SHA) 기준: 그사이 main에 들어온 새 코드의 이미지는 아직 없을 수 있다.
+    # 실행이 늦게 끝나도 태그를 뒤로 돌리지 않는다(지금 태그가 이 태그의 후손이면 건너뜀)
+    - name: Commit image tag
+      run: |
+        set -euo pipefail
+        TAG=$(git log -1 --abbrev=7 --format=%h "$GITHUB_SHA" -- backend frontend)
+        OWNER=${GITHUB_REPOSITORY_OWNER,,}
+        FILE=k8s/overlays/ghcr/image/kustomization.yaml
+        CURRENT=$(grep -m 1 -oE 'newTag: "[0-9a-f]{7,}"' "$FILE" | grep -oE '[0-9a-f]{7,}' || true)
+        if [ -n "$CURRENT" ] && [ "$CURRENT" != "$TAG" ] && git merge-base --is-ancestor "$TAG" "$CURRENT" 2>/dev/null; then
+          echo "overlay already at a newer tag, skip"; exit 0
+        fi
+        cat > "$FILE" <<EOF
+        # CI(update-overlay)가 쓰는 파일이다. 손으로 고치지 않는다 (C-2, T-257)
+        apiVersion: kustomize.config.k8s.io/v1alpha1
+        kind: Component
+        images:
+          - name: kospi-backend
+            newName: ghcr.io/$OWNER/kospi-backend
+            newTag: "$TAG"
+          - name: kospi-frontend
+            newName: ghcr.io/$OWNER/kospi-frontend
+            newTag: "$TAG"
+        EOF
+        if git diff --quiet -- "$FILE"; then
+          echo "overlay already at $TAG"; exit 0
+        fi
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git add "$FILE"
+        git commit -m "chore: 클러스터 앱 이미지 태그를 $TAG로 갱신함 [skip ci]"
+        for attempt in 1 2 3; do
+          if git push origin HEAD:main; then exit 0; fi
+          git pull --rebase origin main
+        done
+        exit 1

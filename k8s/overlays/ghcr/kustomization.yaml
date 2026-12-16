@@ -1,0 +1,19 @@
+# GHCR 오버레이 (C-2, T-257, D-120): overlays/local과 같고, 앱 이미지 2개(kospi-backend · kospi-frontend)만 GHCR에서 받는다.
+# - 이미지 이름 · 태그는 CI(update-overlay)가 image/kustomization.yaml에 쓴다. 태그 = backend/ · frontend/를 마지막으로 바꾼 커밋
+# - 앱 Deployment 7개만 IfNotPresent(태그가 바뀌면 받음). 인프라 · 모니터링 이미지는 그대로 로컬 가져오기(Never)라 Docker Hub에서 받지 않는다
+# - 이미지는 클러스터 노드(containerd)가 받으므로 pod의 NetworkPolicy와 관계없다. 받는 곳: ghcr.io(D-101 U-3 허용)
+# ArgoCD에서 쓰려면 Application의 path를 k8s/overlays/ghcr로 바꾼다(사용자, application.yaml)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../local
+components:
+  - image
+patches:
+  - target:
+      kind: Deployment
+      name: "^(backend|worker|db-sink|krx-collector|disclosure-collector|market-stats-collector|frontend)$"
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
