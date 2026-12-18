@@ -10,6 +10,9 @@ export const STATUS_TEXT = {
   error: '데이터를 불러오지 못했습니다',
   notReady: '데이터 준비 중',
   empty: '표시할 데이터가 없습니다',
+  // 실시간 탭의 장 닫힘 안내 (T-261, R-22, D-123)
+  marketClosed: '장이 마감되었습니다',
+  holiday: '휴장일입니다',
 } as const
 
 export type LoadState = 'loading' | 'loaded' | 'not_ready' | 'error'
@@ -26,6 +29,14 @@ export function statusText(status: LoadState, empty: boolean, emptyText: string 
 }
 
 export const isLoadingText = (message: string | null) => message === STATUS_TEXT.loading
+
+// 시세 카드 "실시간" 탭은 장이 열려 있을 때만 그래프를 그린다 (T-261, R-22, D-123).
+// badge는 카드 장 상태 배지(lib/marketHours.ts marketBadge)와 같은 값이라 배지와 그래프가 같은 판단을 따른다.
+// 휴장(소스가 CLOSED)은 "휴장일입니다", 그 밖의 닫힘(장 마감 · 장 시작 전)은 "장이 마감되었습니다". 1일 ~ 1년 탭은 그대로 그래프
+export function realtimeClosedText(isRealtime: boolean, badge: { label: string; open: boolean } | null): string | null {
+  if (!isRealtime || !badge || badge.open) return null
+  return badge.label === '휴장' ? STATUS_TEXT.holiday : STATUS_TEXT.marketClosed
+}
 
 // 선택 버튼 묶음(components/common/SegmentedControl.tsx)의 항목 (plan.md FQA-08, T-205). 부품 파일에서 옮겨 왔다 (T-224)
 export interface SegmentOption<T extends string> {

@@ -14,7 +14,7 @@ import type { ChartCardConfig } from '@/constants/data'
 import { appSecondClock } from '@/lib/sharedSource'
 import { SegmentedControl } from '@/components/common/SegmentedControl'
 import { chartSummary } from '@/lib/chartSummary'
-import { CARD_FRAME, segmentsOf, STATUS_TEXT, statusText } from '@/lib/ui'
+import { CARD_FRAME, realtimeClosedText, segmentsOf, STATUS_TEXT, statusText } from '@/lib/ui'
 import { StatusMessage } from '@/components/common/StatusMessage'
 import { FreshnessChip } from '@/components/common/FreshnessChip'
 import { freshnessOf } from '@/lib/freshness'
@@ -52,6 +52,24 @@ const useNow = () => useSyncExternalStore(appSecondClock.subscribe, appSecondClo
 
 const dateTime = (ms: number) => new Date(ms).toLocaleString('ko-KR')
 
+// 카드의 장 상태 (T-42, 공휴일은 소스 장 상태 T-56). 특수 거래일의 늘어난 시간에는 소스 PRE·POST를 장중으로 본다 (QA-44 / P4-3, T-180).
+// 상태 줄 배지와 실시간 탭 안내(T-261)가 같은 판단을 쓴다
+const cardBadge = (market: MarketId, latest: TickData | null, now: number) =>
+  marketBadge(isMarketOpen(market, new Date(now)), latest?.marketState, market === 'krx' && isKrxExtendedHour(new Date(now)))
+
+// 실시간 탭 장 닫힘 안내 (T-261, R-22, D-123): 장이 열려 있지 않으면 그래프 자리를 카드 배경으로 덮고 문구를 보인다.
+// 1초 시계는 이 부품만 구독하므로 그래프는 매초 다시 그리지 않는다(T-34). 구독 · 캐시는 그대로라 장이 열리면 바로 그래프로 돌아온다
+function RealtimeClosedCover({ isRealtime, market, latest }: { isRealtime: boolean; market: MarketId; latest: TickData | null }) {
+  const now = useNow()
+  const text = realtimeClosedText(isRealtime, cardBadge(market, latest, now))
+  if (!text) return null
+  return (
+    <div role="status" className="absolute inset-0 z-20 flex items-center justify-center bg-surface px-4 text-center text-sm text-fg-muted">
+      {text}
+    </div>
+  )
+}
+
 interface PriceAndStatusProps {
   ready: boolean
   latest: TickData | null
@@ -69,10 +87,7 @@ interface PriceAndStatusProps {
 function PriceAndStatus({ ready, latest, decimals, prefix, suffix, market, daily, lag }: PriceAndStatusProps) {
   const now = useNow()
   const delayMinutes = daily ? null : delayBadgeMinutes(lag)
-  // 특수 거래일의 늘어난 시간에는 소스 PRE·POST를 장중으로 본다 (QA-44 / P4-3, T-180)
-  const badge = ready && market && !daily
-    ? marketBadge(isMarketOpen(market, new Date(now)), latest?.marketState, market === 'krx' && isKrxExtendedHour(new Date(now)))
-    : null
+  const badge = ready && market && !daily ? cardBadge(market, latest, now) : null
   const status = ready && !daily
     // 지연 분은 제목 옆 신선도 칩이 보여 주므로 이 줄에서는 뺀다 (T-240)
     ? dataStatus({ marketLabel: badge?.label ?? null, marketOpen: badge?.open ?? false, delayMinutes, sourceTime: latest?.timestamp ?? null, receivedAt: latest?.collectedAt ?? null, now, showDelay: false })
@@ -199,63 +214,67 @@ export function ChartCard({ title, symbol, ready, decimals, prefix, suffix, mark
 
         {/* 격자·축·커서는 currentColor(본문색), 선·채우기는 등락 색 클래스를 따로 받는다. 모두 라이트·다크에 맞게 바뀐다 */}
         {/* 그래프의 글 대안 (plan.md FQA-11, T-197): 화면 읽기 프로그램은 그림 대신 시작·마지막 값과 기간 등락을 읽는다 */}
-        <div className="relative -mx-2 flex-1 text-fg" role="img" aria-label={chartSummary(title, activeRange, chartData, value => `${prefix ?? ''}${formatNumber(value, decimals)}${suffix ? ` ${suffix}` : ''}`)}>
-          {/* 불러오는 중에는 골격, 그 밖은 글. 차트 영역 높이가 고정이라 데이터가 와도 카드 높이는 그대로 (plan.md FQA-16, T-222) */}
-          <StatusMessage message={message} className="absolute inset-0 z-10" />
-          <ResponsiveContainer width="100%" height="100%">
-            <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
-              <defs>
-                <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="0%" className={chartColor} stopColor="currentColor" stopOpacity={0.18} />
-                  <stop offset="100%" className={chartColor} stopColor="currentColor" stopOpacity={0} />
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" strokeOpacity={0.08} />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: 'rgb(var(--color-surface))',
-                  border: '1px solid rgb(var(--color-line))',
-                  borderRadius: '8px',
-                  fontSize: '11px',
-                  boxShadow: 'none',
-                }}
-                itemStyle={{ color: 'rgb(var(--color-fg))', padding: '2px 0' }}
-                labelStyle={{ color: 'rgb(var(--color-fg-muted))', marginBottom: '2px' }}
-                labelFormatter={(label: unknown) => (typeof label === 'number' ? formatTooltipTime(label, activeRange) : '')}
-                cursor={{ stroke: 'currentColor', strokeOpacity: 0.25, strokeWidth: 1 }}
-                formatter={(value: unknown) => [`${prefix ?? ''}${formatNumber(Number(value), decimals)}${suffix ? ` ${suffix}` : ''}`, title]}
-              />
-              <XAxis
-                dataKey="time"
-                axisLine={false}
-                tickLine={false}
-                tick={{ fill: 'currentColor', fillOpacity: 0.55, fontSize: 10 }}
-                minTickGap={30}
-                tickFormatter={(time: unknown) => (typeof time === 'number' ? formatXAxis(time, activeRange) : String(time))}
-              />
-              <YAxis
-                orientation="right"
-                tick={{ fill: 'currentColor', fillOpacity: 0.55, fontSize: 10 }}
-                axisLine={false}
-                tickLine={false}
-                tickFormatter={(value: number) => formatAxisNumber(value, decimals)}
-                domain={['auto', 'auto']}
-                width={60}
-              />
-              <Area
-                type="monotone"
-                dataKey="value"
-                className={chartColor}
-                stroke="currentColor"
-                strokeWidth={1.5}
-                fill={`url(#${gradientId})`}
-                /* 실시간은 tick마다 점이 붙어 300ms 선 애니메이션이 매번 처음부터 다시 돌았다 → 끈다 (plan.md FQA-03, T-194).
-                   1일 ~ 1년은 기간을 바꿀 때만 그려서 그대로 둔다(1초 애니메이션 동안 새 값이 늦게 그려져 300ms로 줄임, T-27) */
-                isAnimationActive={activeRange !== '실시간'}
-                animationDuration={300}
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+        {/* 장 닫힘 안내(T-261)는 그림(role="img") 밖에 둬야 화면 읽기 프로그램이 읽는다 → 같은 자리를 감싸는 칸을 하나 더 둔다 */}
+        <div className="relative -mx-2 flex-1">
+          {ready && market && !daily && <RealtimeClosedCover isRealtime={activeRange === '실시간'} market={market} latest={latest} />}
+          <div className="absolute inset-0 text-fg" role="img" aria-label={chartSummary(title, activeRange, chartData, value => `${prefix ?? ''}${formatNumber(value, decimals)}${suffix ? ` ${suffix}` : ''}`)}>
+            {/* 불러오는 중에는 골격, 그 밖은 글. 차트 영역 높이가 고정이라 데이터가 와도 카드 높이는 그대로 (plan.md FQA-16, T-222) */}
+            <StatusMessage message={message} className="absolute inset-0 z-10" />
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: -12, bottom: 0 }}>
+                <defs>
+                  <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="0%" className={chartColor} stopColor="currentColor" stopOpacity={0.18} />
+                    <stop offset="100%" className={chartColor} stopColor="currentColor" stopOpacity={0} />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="currentColor" strokeOpacity={0.08} />
+                <Tooltip
+                  contentStyle={{
+                    backgroundColor: 'rgb(var(--color-surface))',
+                    border: '1px solid rgb(var(--color-line))',
+                    borderRadius: '8px',
+                    fontSize: '11px',
+                    boxShadow: 'none',
+                  }}
+                  itemStyle={{ color: 'rgb(var(--color-fg))', padding: '2px 0' }}
+                  labelStyle={{ color: 'rgb(var(--color-fg-muted))', marginBottom: '2px' }}
+                  labelFormatter={(label: unknown) => (typeof label === 'number' ? formatTooltipTime(label, activeRange) : '')}
+                  cursor={{ stroke: 'currentColor', strokeOpacity: 0.25, strokeWidth: 1 }}
+                  formatter={(value: unknown) => [`${prefix ?? ''}${formatNumber(Number(value), decimals)}${suffix ? ` ${suffix}` : ''}`, title]}
+                />
+                <XAxis
+                  dataKey="time"
+                  axisLine={false}
+                  tickLine={false}
+                  tick={{ fill: 'currentColor', fillOpacity: 0.55, fontSize: 10 }}
+                  minTickGap={30}
+                  tickFormatter={(time: unknown) => (typeof time === 'number' ? formatXAxis(time, activeRange) : String(time))}
+                />
+                <YAxis
+                  orientation="right"
+                  tick={{ fill: 'currentColor', fillOpacity: 0.55, fontSize: 10 }}
+                  axisLine={false}
+                  tickLine={false}
+                  tickFormatter={(value: number) => formatAxisNumber(value, decimals)}
+                  domain={['auto', 'auto']}
+                  width={60}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="value"
+                  className={chartColor}
+                  stroke="currentColor"
+                  strokeWidth={1.5}
+                  fill={`url(#${gradientId})`}
+                  /* 실시간은 tick마다 점이 붙어 300ms 선 애니메이션이 매번 처음부터 다시 돌았다 → 끈다 (plan.md FQA-03, T-194).
+                     1일 ~ 1년은 기간을 바꿀 때만 그려서 그대로 둔다(1초 애니메이션 동안 새 값이 늦게 그려져 300ms로 줄임, T-27) */
+                  isAnimationActive={activeRange !== '실시간'}
+                  animationDuration={300}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
         </div>
       </div>
     </div>
