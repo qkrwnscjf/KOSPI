@@ -4,7 +4,7 @@ kind: Component
 images:
   - name: kospi-backend
     newName: ghcr.io/qkrwnscjf/kospi-backend
-    newTag: "b9e2a6c"
+    newTag: "a74920f"
   - name: kospi-frontend
     newName: ghcr.io/qkrwnscjf/kospi-frontend
-    newTag: "b9e2a6c"
+    newTag: "a74920f"
