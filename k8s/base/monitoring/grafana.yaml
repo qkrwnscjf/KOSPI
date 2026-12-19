@@ -82,13 +82,13 @@ spec:
                 secretKeyRef:
                   name: kospi-grafana
                   key: SLACK_WEBHOOK_URL
-          # 경량 (D-114): compose 768MB → 384MiB(추정, B-119에서 실측)
+          # 경량 (D-114): compose 768MB → 512MiB. 384MiB는 화면을 쓰는 중 OOMKilled(2026-12-20, B-119)
           resources:
             requests:
               cpu: 50m
               memory: 96Mi
             limits:
-              memory: 384Mi
+              memory: 512Mi
           readinessProbe:
             httpGet:
               path: /api/health
