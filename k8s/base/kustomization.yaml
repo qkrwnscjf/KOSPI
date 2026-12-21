@@ -20,3 +20,4 @@ resources:
   - disclosure-collector.yaml
   - market-stats-collector.yaml
   - frontend.yaml
+  - db-backup.yaml          # C-6, T-264: 매일 pg_dump → PVC (복구 점검 Job은 k8s/ops/, 사용자 실행)

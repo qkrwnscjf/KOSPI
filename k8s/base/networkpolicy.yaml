@@ -64,7 +64,8 @@ spec:
             matchExpressions:
               - key: app
                 operator: In
-                values: ["backend", "db-sink"]
+                # db-backup · db-restore-check: C-6 백업 CronJob과 사용자가 돌리는 복구 점검 Job (T-264)
+                values: ["backend", "db-sink", "db-backup", "db-restore-check"]
       ports:
         - protocol: TCP
           port: 5432
@@ -136,7 +137,7 @@ spec:
     matchExpressions:
       - key: app
         operator: In
-        values: ["backend", "db-sink"]
+        values: ["backend", "db-sink", "db-backup", "db-restore-check"]
   policyTypes: ["Egress"]
   egress:
     - to:

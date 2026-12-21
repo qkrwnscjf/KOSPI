@@ -7,9 +7,9 @@ resources:
 # 태그 = 이미지를 빌드한 소스 커밋(latest 쓰지 않음). 앱 이미지는 k3d image import로만 넣는다
 images:
   - name: kospi-backend
-    newTag: "b9e2a6c"
+    newTag: "a74920f"
   - name: kospi-frontend
-    newTag: "b9e2a6c"
+    newTag: "a74920f"
   # 인프라 이미지 = k8s/images/<이름>의 FROM 한 줄 로컬 빌드(D-118). 내용은 원본과 같고 한 플랫폼으로만 저장해 k3d image import가 된다
   - name: confluentinc/cp-kafka
     newName: kospi-infra-kafka
@@ -37,4 +37,11 @@ patches:
     patch: |-
       - op: replace
         path: /spec/template/spec/containers/0/imagePullPolicy
+        value: Never
+  # DB 백업 CronJob(C-6, T-264)도 이미 가져온 TimescaleDB 이미지만 쓴다
+  - target:
+      kind: CronJob
+    patch: |-
+      - op: replace
+        path: /spec/jobTemplate/spec/template/spec/containers/0/imagePullPolicy
         value: Never

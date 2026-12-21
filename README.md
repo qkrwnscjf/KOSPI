@@ -110,10 +110,16 @@ db-sink ──▶ 15분마다 API별 품질 검사 28개 ──▶ `dq_results` 
 
 ## Quick Start - 로컬 실행
 
-**단 하나의 명령어로 13개 서비스(DB, 캐시, 카프카, 백엔드, 수집기 4종, DB 적재기, 프론트엔드, 모니터링 3종)가 구동되도록 세팅**해 두었습니다. 별도의 `.env` 설정 없이도 실행되며, 이 경우 키가 필요한 수집기(KRX·DART·공공데이터포털)는 대기하고 해당 화면은 비어 있습니다.
+**단 하나의 명령어로 13개 서비스(DB, 캐시, 카프카, 백엔드, 수집기 4종, DB 적재기, 프론트엔드, 모니터링 3종)가 구동되도록 세팅**해 두었습니다. `.env`에는 DB 비밀번호 한 줄만 있으면 되며, API 키가 없으면 키가 필요한 수집기(KRX·DART·공공데이터포털)는 대기하고 해당 화면은 비어 있습니다.
 
 ### 요구 사항
 *   Docker 및 Docker Compose 설치
+*   **프로젝트 최상위 `.env`에 `DB_PASSWORD`** (필수). 저장소에는 DB 비밀번호가 없으며, 이 값이 없으면 compose가 실행되지 않고 알려 줍니다. 무작위 값을 쓰세요(예: `openssl rand -hex 24`의 출력)
+    ```bash
+    # .env가 없을 때만. 값은 화면에 출력되지 않습니다
+    umask 077; printf 'DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+    ```
+    *   **이미 DB 볼륨이 있는 경우**(예전 기본 비밀번호로 처음 만든 경우) 볼륨은 처음 만들 때의 비밀번호를 그대로 갖고 있습니다. `.env`에 값을 넣은 뒤 DB만 먼저 띄워 비밀번호를 같은 값으로 바꿉니다: `docker-compose up -d timescaledb` → `docker exec -it kospi-timescaledb psql -U postgres -c "\password postgres"`(입력 화면에 `.env`의 값을 붙여 넣기) → `docker-compose up -d`
 *   (선택) KRX·DART·공공데이터포털 데이터를 받으려면 각 사이트에서 무료 인증키를 발급받아 **프로젝트 최상위 `.env`**에 `KRX_API_KEY`, `DART_API_KEY`, `DATA_GO_KR_SERVICE_KEY`로 넣습니다. KRX는 사용할 서비스(지수 일별 시세, 유가증권·코스닥 일별매매정보)별 이용 승인이, 공공데이터포털은 "금융투자협회 종합통계" 활용 신청이 필요합니다. `.env`는 git에 올라가지 않습니다
 
 ### 실행 명령어
@@ -186,6 +192,7 @@ Yahoo Finance는 공식 공개 API가 아니므로, 학습·개인 용도로만 
 | `IDLE_POLLING_INTERVAL_MS` | 60000 | 모든 시장이 닫혔을 때의 주기 |
 | `KAFKA_BROKERS` | `localhost:9092` | Compose 안에서는 `kafka:29092` |
 | `REDIS_URL`, `DB_HOST` 등 | localhost 기본값 | 접속 정보는 모두 환경변수로 받습니다 |
+| `DB_PASSWORD` | 없음 (최상위 `.env`, 필수) | Compose의 DB · backend · db-sink · 통합 시험이 함께 씁니다. 없으면 compose가 실행되지 않습니다. 비밀값이므로 저장소에 올리지 마세요 |
 | `VITE_SOCKET_URL`, `VITE_API_URL` | `http://localhost:3001` 기준 | 프론트엔드가 접속할 주소 |
 | `KRX_API_KEY`, `DART_API_KEY`, `DATA_GO_KR_SERVICE_KEY` | 없음 (최상위 `.env`) | 없으면 해당 수집기는 대기 |
 | `SLACK_WEBHOOK_URL` | 없음 (최상위 `.env`) | Grafana 알림을 보낼 Slack Incoming Webhook 주소. 없으면 알림은 외부로 나가지 않습니다. 비밀값이므로 저장소에 올리지 마세요 |
@@ -197,64 +204,28 @@ Yahoo Finance는 공식 공개 API가 아니므로, 학습·개인 용도로만 
 
 ## 클라우드 배포 가이드라인 (AWS EKS & ArgoCD)
 
-> ⚠️ **`k8s/` 매니페스트는 현재 아키텍처(DB 적재기 분리, KRX·DART·공공데이터포털 수집기, 테스트·healthcheck, 장 시간 기반 수집 등)에 맞게 아직 갱신되지 않았습니다.** 배포 전에 매니페스트 현행화와 비밀값 분리(Kubernetes Secret)가 필요합니다. 아래 내용은 클러스터 실습 절차입니다.
->
-> **계획(2026-12)**: 먼저 파이프라인을 견고하게 만든 뒤, `k8s/`를 로컬용과 EKS용 설정으로 나눠 다시 씁니다. 운영 실습은 로컬 쿠버네티스에서 하고, 클러스터 안의 ArgoCD와 Grafana로 배포 후 상태를 봅니다. EKS는 이 가이드와 EKS용 설정만 유지하며 실제로 띄우지 않습니다.
+> 이 프로젝트는 비용 때문에 실제로 배포하지 않습니다. 운영 실습은 로컬 쿠버네티스(k3d)에서 하고, EKS는 아래 순서대로 언제든 올릴 수 있도록 가이드만 유지합니다. **EKS는 켜 두는 동안 계속 과금됩니다**(컨트롤 플레인 · NAT 게이트웨이 · 노드 · EBS, 추정 시간당 약 $0.4 — 배포 직전에 AWS 요금 페이지에서 확인).
 
-그전에 도커 허브에 push가 진행되어야 합니다.
+**지금 저장소에 있는 것**
+*   `k8s/base/` — 13개 서비스(Kafka KRaft · TimescaleDB · Redis · Node 서비스 6개 · nginx), 기본 전부 차단 NetworkPolicy, 비root · 읽기 전용 파일시스템, DB 백업 CronJob. `k8s/base/monitoring/` — Prometheus · kafka-exporter · Grafana
+*   `k8s/overlays/local` — 로컬 k3d용(로컬 이미지). `k8s/overlays/ghcr/image` — CI가 GHCR에 올린 앱 이미지의 태그를 자동으로 기록. `k8s/overlays/eks` — 자리표시자(배포를 정할 때 아래 ④로 채움)
+*   `k8s/argocd/` — 버전 고정 ArgoCD(로컬용). CI(`.github/workflows/ci.yml`) — 시험 → amd64/arm64 이미지 → GHCR → 태그 커밋
 
 <details>
-<summary><b>EKS + ArgoCD 배포 가이드 펼치기</b></summary>
+<summary><b>EKS + ArgoCD 배포 순서 펼치기</b></summary>
 <br>
 
-### 개요 & 인프라 철학: 왜 EKS와 ArgoCD인가?
-*   **12-Factor App (환경변수)**: 코드를 고치지 않고 클라우드 환경에 맞춰 설정값만 유연하게 갈아 끼우도록 설계되었습니다.
-*   **ArgoCD GitOps (Pull 기반)**: EKS 클러스터 내부의 ArgoCD가 깃허브를 주시하다가, 변경 사항을 감지하면 서버 상태를 동기화(Pull)하고 자가 치유(Self-healing)합니다.
+1.  **결정**: GHCR 패키지 공개 여부(비공개면 클러스터에 읽기 전용 토큰), 화면 공개 여부(기본은 공개하지 않고 `port-forward`만), 유지 기간. 결제 알림(AWS Budgets)을 먼저 만듭니다.
+2.  **도구 · 자격 증명**: `brew install awscli kubectl eksctl`, 장기 액세스 키 대신 `aws configure sso`. 루트 계정은 쓰지 않습니다.
+3.  **클러스터**: eksctl 설정 파일(저장소 밖에 보관)로 생성 — 리전 `ap-northeast-2`, 표준 지원 중인 쿠버네티스 버전, 노드 `t3.large` × 2(사설 서브넷, IMDSv2), API 접근은 내 IP만(`publicAccessCIDRs`), KMS로 Secret 암호화, 애드온 `vpc-cni`(**`enableNetworkPolicy: "true"`** — 없으면 NetworkPolicy가 무시됨) · `coredns` · `kube-proxy` · `eks-pod-identity-agent` · `aws-ebs-csi-driver`. 그다음 암호화된 `gp3`를 기본 StorageClass로(`WaitForFirstConsumer`).
+4.  **`k8s/overlays/eks` 채우기**: `../../base` + `../../base/monitoring`, component `../ghcr/image`(CI가 쓰는 태그를 그대로 사용), GHCR이 비공개면 앱 Deployment 7개에 `imagePullSecrets`. 인프라 이미지는 base의 고정 태그로 Docker Hub에서 받습니다. CI 렌더 검사 목록에도 추가합니다.
+5.  **Secret(사용자가 직접, 값은 출력하지 않음)**: `kospi-db`(`password`, 새 무작위 값), `kospi-grafana`(`admin-password`, `SLACK_WEBHOOK_URL`), 선택 `kospi-api-keys`, GHCR 받기용 `ghcr-pull`. 값은 파일에서만 넣고 명령 인수 · 셸 기록에 남기지 않습니다.
+6.  **첫 배포 · 확인**: `kubectl apply -k k8s/overlays/eks` → pod 13개 Ready, PVC 모두 `gp3` Bound, worker 수집 실패 0, db-sink `[dq]` fail 0, 화면 3개는 `port-forward --address 127.0.0.1`로.
+7.  **ArgoCD**: 같은 고정 버전 `install.yaml`을 쓰되, 로컬 전용 설정(로컬 이미지 이름 · k3s API 주소 `10.43.0.1`)을 EKS 값(원래 이미지 · EKS 서비스 대역의 API 주소)으로 바꾼 kustomization으로 설치합니다. Application은 `path: k8s/overlays/eks`, `selfHeal: true`, `prune: false`. 이후에는 main push → CI → GHCR → 태그 커밋 → ArgoCD 동기화가 자동으로 이어집니다.
+8.  **백업**: base의 `db-backup` CronJob(매일 `pg_dump`, 7개 보관)이 그대로 동작합니다. 클러스터 · 가용 영역 장애에 대비하려면 EBS 스냅샷(snapshot-controller 또는 AWS Backup)을 더합니다.
+9.  **공개가 필요하면(기본 아님)**: ALB + ACM TLS + 허용 IP 제한, 그 전에 CORS 허용 출처 제한 · 연결 수 제한(SEC-005), nginx 비root(SEC-006), 인증. Grafana · Prometheus는 공개하지 않습니다. 여러 앱이 클러스터를 공유하면 Kafka SASL(SEC-002).
+10. **삭제(끝나면 반드시)**: ArgoCD Application 삭제 → `eksctl delete cluster --name kospi-eks-cluster --region ap-northeast-2 --wait` → 콘솔에서 남은 EBS 볼륨(`Retain`) · 로드밸런서 · NAT · 탄력적 IP · KMS 키 · CloudWatch 로그 그룹을 확인하고 지웁니다.
 
-### 사전 준비 (Mac OS 기준)
-```bash
-brew install awscli kubectl
-brew tap weaveworks/tap && brew install weaveworks/tap/eksctl
-aws configure # AWS IAM 액세스 키 입력 (리전: ap-northeast-2)
-```
-
-### EKS 클러스터 생성 명령어 (실습 시작)
-```bash
-eksctl create cluster \
-  --name kospi-eks-cluster \
-  --region ap-northeast-2 \
-  --nodegroup-name standard-workers \
-  --node-type t3.medium \
-  --nodes 2 \
-  --managed
-```
-**소요 시간**: **약 15분 ~ 20분**. 
-
-### AWS 콘솔 실시간 관전 포인트 
-1.  **[CloudFormation]**: 수많은 인프라 스택이 실시간으로 조립(`CREATE_IN_PROGRESS`)되는 광경 캡처.
-2.  **[VPC]**: 자동 세팅된 퍼블릭/프라이빗 서브넷과 라우팅 테이블 구경.
-3.  **[EC2]**: 워커 노드로 일할 `t3.medium` 서버 2대가 `Running` 중인 모습 캡처.
-4.  **[EKS]**: 대시보드의 **[컴퓨팅]** 탭에서 노드 2대가 `Ready` 상태로 연결된 모습 확인.
-
-### 쿠버네티스 조종 및 검증
-```bash
-kubectl get nodes
-kubectl get pods -n kube-system
-```
-
-### ArgoCD 연동 
-```bash
-kubectl create namespace argocd
-kubectl apply -n argocd -f https://raw.githubusercontent.com/argoproj/argo-cd/stable/manifests/install.yaml
-kubectl get pods -n argocd
-```
-
-### 클러스터 종료 
-> **EKS는 실행하는 동안 비용이 발생합니다. 실습이 끝나면 반드시 클러스터를 종료하세요.**
-```bash
-eksctl delete cluster --name kospi-eks-cluster --region ap-northeast-2
-```
-*   **검증**: 삭제 명령 완료 후, AWS 콘솔의 **[EKS]** 메뉴와 **[EC2]** 메뉴가 텅 비었는지 눈으로 직접 확인하세요.
 </details>
 
 ---

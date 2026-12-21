@@ -1,0 +1,93 @@
+# DB 복구 점검 (C-6, T-264, B-127). ArgoCD가 읽지 않는 1회용 Job이다(overlays에 넣지 않음). 사용자만 실행한다:
+#   kubectl --context k3d-kospi -n kospi apply -f k8s/ops/db-restore-check.yaml
+# 하는 일: PVC db-backup의 가장 최근 덤프를 시험 DB kospi_restore_check에 복원 → 주요 표의 행 수를 실제 DB와 비교 → 시험 DB를 지운다.
+# 실제 DB(kospi)에는 읽기(count)와 시험 DB를 만들고 지우는 명령만 보낸다. 출력은 표 이름과 행 수뿐이다
+# 이미지는 로컬 클러스터용 이름(overlays/local과 같은 kospi-infra-timescaledb, 가져오기만). EKS에서는 timescale/timescaledb:2.19.3-pg14
+# 다시 돌리려면 끝난 Job을 사용자가 지운 뒤 apply: kubectl --context k3d-kospi -n kospi delete job db-restore-check
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: db-restore-check
+  namespace: kospi
+  labels:
+    app.kubernetes.io/part-of: kospi
+spec:
+  backoffLimit: 0
+  activeDeadlineSeconds: 1800
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app: db-restore-check
+    spec:
+      restartPolicy: Never
+      enableServiceLinks: false
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 70
+        runAsGroup: 70
+        fsGroup: 70
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: db-restore-check
+          image: kospi-infra-timescaledb:2.19.3-pg14
+          imagePullPolicy: Never
+          env:
+            - name: PGHOST
+              value: "timescaledb"
+            - name: PGUSER
+              value: "postgres"
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: kospi-db
+                  key: password
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -eu
+              db=kospi_restore_check
+              file=$(ls -1t /backup/kospi-*.dump | head -n 1)
+              echo "[db-restore-check] file=$(basename "$file")"
+              psql -q -d kospi -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS $db WITH (FORCE)" -c "CREATE DATABASE $db"
+              psql -q -d "$db" -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS timescaledb" -c "SELECT timescaledb_pre_restore()" > /dev/null
+              start=$(date +%s)
+              rc=0
+              pg_restore -d "$db" "$file" 2> /tmp/restore.err || rc=$?
+              psql -q -d "$db" -c "SELECT timescaledb_post_restore()" > /dev/null
+              # 오류 줄은 개수만 적는다(오류 문장에는 SQL 일부가 들어갈 수 있음)
+              echo "[db-restore-check] restore_rc=$rc error_lines=$(grep -c 'error' /tmp/restore.err || true) seconds=$(( $(date +%s) - start ))"
+              for t in index_daily_krx index_daily_yahoo market_breadth disclosures market_flows market_1d; do
+                a=$(psql -Atq -d kospi -c "SELECT count(*) FROM $t")
+                b=$(psql -Atq -d "$db" -c "SELECT count(*) FROM $t" || echo missing)
+                echo "[db-restore-check] table=$t source=$a restored=$b"
+              done
+              psql -q -d kospi -v ON_ERROR_STOP=1 -c "DROP DATABASE $db WITH (FORCE)"
+              echo "[db-restore-check] done dropped=$db"
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: backup
+              mountPath: /backup
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: backup
+          persistentVolumeClaim:
+            claimName: db-backup
+            readOnly: true
+        - name: tmp
+          emptyDir:
+            sizeLimit: 16Mi

@@ -65,6 +65,14 @@ jobs:
           fi
         done
 
+    # compose는 DB 비밀번호를 .env의 DB_PASSWORD에서만 받는다(T-40, SEC-003). CI는 실행마다 무작위 값을 만들어 쓰고 로그에서 가린다.
+    # 이 실행의 시험 DB에만 쓰이고 저장소 Secret · 배포와 관계없다
+    - name: Throwaway DB password
+      run: |
+        pw=$(openssl rand -hex 24)
+        echo "::add-mask::$pw"
+        echo "DB_PASSWORD=$pw" >> "$GITHUB_ENV"
+
     - name: Docker Compose Build Test
       run: docker compose build
 
